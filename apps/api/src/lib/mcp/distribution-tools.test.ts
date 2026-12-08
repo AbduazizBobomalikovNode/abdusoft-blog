@@ -28,8 +28,8 @@ let runner: typeof import("../distribution/service/runner.js");
 let mock: ReturnType<typeof import("../distribution/service/test-support.js").createPlatformMock>;
 const NOW = new Date("2026-11-26T10:00:00Z");
 
-const WRITE_NAMES = ["save_distribution_text", "send_distribution", "schedule_distribution", "cancel_distribution", "retry_distribution", "remove_distribution_from_platform", "create_distribution_version", "update_distribution_version", "delete_distribution_version", "set_distribution_primary", "set_distribution_plan", "clear_distribution_plan"];
-const READ_NAMES = ["list_distribution_channels", "preview_distribution", "list_post_distributions", "get_distribution_status", "list_distribution_versions"];
+const WRITE_NAMES = ["save_distribution_text", "send_distribution", "schedule_distribution", "cancel_distribution", "retry_distribution", "remove_distribution_from_platform", "create_distribution_version", "update_distribution_version", "delete_distribution_version", "set_distribution_primary", "set_distribution_plan", "clear_distribution_plan", "set_distribution_choice", "clear_distribution_choice"];
+const READ_NAMES = ["list_distribution_channels", "preview_distribution", "list_post_distributions", "get_distribution_status", "list_distribution_versions", "list_distribution_presets"];
 
 const call = (name: string, args: Record<string, unknown> = {}, t = full) => callTool(app, t, name, args);
 const ok = async (name: string, args: Record<string, unknown> = {}) => {
@@ -87,7 +87,7 @@ beforeEach(async () => {
 });
 
 describe("registry", () => {
-  it("lists the 5 read and 10 write distribution tools; nothing about connecting accounts, credentials or tokens", async () => {
+  it("lists the 6 read and 14 write distribution tools; nothing about connecting accounts, credentials or tokens", async () => {
     const tools = (await mcpCall(app, full, "tools/list")).body.result.tools as Json[];
     const names = tools.map((t) => t.name);
     for (const n of [...READ_NAMES, ...WRITE_NAMES]) expect(names).toContain(n);
@@ -352,6 +352,8 @@ describe("separate social-posting permission (social:post)", () => {
     set_distribution_primary: { version_id: distId },
     set_distribution_plan: { post_id: postId, channel: "x", delay_minutes: 5 },
     clear_distribution_plan: { post_id: postId, channel: "x" },
+    set_distribution_choice: { post_id: postId, channel: "x", kind: "preset", preset_key: "short" },
+    clear_distribution_choice: { post_id: postId, channel: "x" },
   });
 
   it("a connection approved only for the Telegram channel (channels:send) cannot use ANY social write tool; nothing is created or contacted", async () => {
@@ -559,5 +561,126 @@ describe("relative plan tools (set_distribution_plan / clear_distribution_plan, 
     await fails("set_distribution_plan", { post_id: "00000000-0000-4000-8000-000000000000", channel: "x", delay_minutes: 5 }, "not_found");
     await fails("set_distribution_plan", { post_id: post.id, channel: "x", delay_minutes: 5 }, "insufficient_scope", telegramOnly);
     expect(await db.select().from(s.distributions)).toHaveLength(0);
+  });
+});
+
+describe("variants: presets, choices, options", () => {
+  const ready = async (provider: "x" | "linkedin" | "threads" | "instagram" = "x") => {
+    const post = await fx.insertPost({ contentText: "Birinchi xatboshi: bu maqolaning ancha uzun va batafsil boshlanishi. Ikkinchi gap ham bor." });
+    await fx.insertAccount(provider, NOW);
+    return post;
+  };
+
+  it("list_distribution_presets: computed previews with text, length, limit, checks; read-only (read scope), nothing stored, no platform call", async () => {
+    const post = await ready("linkedin");
+    const j = await ok("list_distribution_presets", { post_id: post.id, channel: "linkedin" });
+    expect(j.presets.map((p: Json) => p.key)).toEqual(["short-card", "medium-text", "full-text"]);
+    for (const p of j.presets) expect(p).toMatchObject({ limit: 3000, canSend: true });
+    expect(j.presets[1].text).toContain(`https://blog.example.test/${post.slug}`);
+    expect(j.presets[0].text).not.toContain(`https://blog.example.test/${post.slug}`);
+    expect(j.choice).toBeNull();
+    expect(j.untrustedFields).toContain("presets[].text");
+    expect(await db.select().from(s.distributions)).toHaveLength(0);
+    expect(await db.select().from(s.distributionChoices)).toHaveLength(0);
+    expect(mock.calls).toHaveLength(0);
+    // oddiy o'qish ruxsati yetadi; github'da variant yo'q
+    expect((await call("list_distribution_presets", { post_id: post.id, channel: "linkedin" }, readOnly)).isError).toBe(false);
+    await rejected("list_distribution_presets", { post_id: post.id, channel: "github" });
+  });
+
+  it("set_distribution_choice / clear_distribution_choice: preset or version, validated, audited, scope social:post", async () => {
+    const post = await ready("x");
+    await rejected("set_distribution_choice", { post_id: post.id, channel: "x", kind: "preset" });
+    await fails("set_distribution_choice", { post_id: post.id, channel: "x", kind: "preset", preset_key: "bogus" }, "invalid_input");
+    await fails("set_distribution_choice", { post_id: post.id, channel: "x", kind: "preset", preset_key: "short" }, "insufficient_scope", readOnly);
+    expect((await ok("set_distribution_choice", { post_id: post.id, channel: "x", kind: "preset", preset_key: "no-link", dry_run: true })).canSet).toBe(true);
+    expect(await db.select().from(s.distributionChoices)).toHaveLength(0);
+    const set = await ok("set_distribution_choice", { post_id: post.id, channel: "x", kind: "preset", preset_key: "no-link" });
+    expect(set.choice).toMatchObject({ kind: "preset", presetKey: "no-link" });
+    expect((await ok("list_distribution_presets", { post_id: post.id, channel: "x" })).choice).toMatchObject({ presetKey: "no-link" });
+    const ver = await ok("create_distribution_version", { post_id: post.id, channel: "x", text: "Versiya" });
+    await ok("set_distribution_choice", { post_id: post.id, channel: "x", kind: "version", version_id: ver.version.id });
+    expect((await ok("list_distribution_versions", { post_id: post.id, channel: "x" })).primaryId).toBe(ver.version.id);
+    expect((await db.select().from(s.distributionChoices)).map((c) => c.kind)).toEqual(["version"]);
+    expect((await ok("clear_distribution_choice", { post_id: post.id, channel: "x" })).alreadyInState).toBe(false);
+    expect((await ok("clear_distribution_choice", { post_id: post.id, channel: "x" })).alreadyInState).toBe(true);
+    const audit = await db.select().from(s.auditLog);
+    expect(audit.map((a) => a.action)).toEqual(expect.arrayContaining(["distribution.choice_set", "distribution.choice_clear"]));
+  });
+
+  it("set_distribution_choice dry_run: validates preset keys and refuses a version of another post or channel (same rule as the real call)", async () => {
+    const post = await ready("x");
+    const other = await ready("x");
+    const foreign = await ok("create_distribution_version", { post_id: other.id, channel: "x", text: "Begona" });
+    const own = await ok("create_distribution_version", { post_id: post.id, channel: "x", text: "O'zimniki" });
+    mock.reset();
+    expect((await ok("set_distribution_choice", { post_id: post.id, channel: "x", kind: "preset", preset_key: "bogus", dry_run: true })).canSet).toBe(false);
+    expect((await ok("set_distribution_choice", { post_id: post.id, channel: "x", kind: "version", version_id: foreign.version.id, dry_run: true })).canSet).toBe(false);
+    expect((await ok("set_distribution_choice", { post_id: post.id, channel: "x", kind: "version", version_id: own.version.id, dry_run: true })).canSet).toBe(true);
+    await fails("set_distribution_choice", { post_id: post.id, channel: "x", kind: "version", version_id: foreign.version.id }, "invalid_input");
+    expect(await db.select().from(s.distributionChoices)).toHaveLength(0);
+  });
+
+  it("send_distribution with version_id and no text posts that version's text (the recorded versionId matches what is sent)", async () => {
+    const post = await ready("x");
+    const ver = await ok("create_distribution_version", { post_id: post.id, channel: "x", text: "Versiya matni aynan shu" });
+    const fresh = post.updatedAt.toISOString();
+    const dry = await ok("send_distribution", { post_id: post.id, channel: "x", expected_updated_at: fresh, version_id: ver.version.id, dry_run: true });
+    expect(dry.text).toBe("Versiya matni aynan shu");
+    await ok("send_distribution", { post_id: post.id, channel: "x", expected_updated_at: fresh, version_id: ver.version.id });
+    const [row] = await db.select().from(s.distributions).where(eq(s.distributions.postId, post.id));
+    expect(row).toMatchObject({ versionId: ver.version.id, renderedText: "Versiya matni aynan shu" });
+  });
+
+  it("set_distribution_primary writes a version choice (is_primary column untouched)", async () => {
+    const post = await ready("x");
+    const ver = await ok("create_distribution_version", { post_id: post.id, channel: "x", text: "Birlamchi" });
+    const j = await ok("set_distribution_primary", { version_id: ver.version.id });
+    expect(j.version.isPrimary).toBe(true);
+    expect((await db.select().from(s.distributionChoices)).map((c) => [c.kind, c.versionId])).toEqual([["version", ver.version.id]]);
+    expect((await db.select().from(s.distributionVersions)).filter((v) => v.isPrimary)).toEqual([]);
+    expect((await ok("set_distribution_primary", { clear: true, post_id: post.id, channel: "x" })).cleared).toBe(1);
+  });
+
+  it("preview/send/schedule accept preset_key and options; the variant shows in the result; unsupported media is refused clearly", async () => {
+    const post = await ready("x");
+    const pv = await ok("preview_distribution", { post_id: post.id, channel: "x", preset_key: "no-link" });
+    expect(pv.variant).toMatchObject({ source: "explicit", presetKey: "no-link" });
+    expect(pv.text).not.toContain("https://");
+    expect((await ok("preview_distribution", { post_id: post.id, channel: "x" })).variant).toMatchObject({ source: "default", options: null });
+    await rejected("preview_distribution", { post_id: post.id, channel: "x", options: { bogus: true } });
+    const dry = await ok("send_distribution", { post_id: post.id, channel: "x", expected_updated_at: post.updatedAt.toISOString(), preset_key: "thread", dry_run: true });
+    expect(dry.threadPartCount).toBeGreaterThanOrEqual(2);
+    const bad = await fails("send_distribution", { post_id: post.id, channel: "x", expected_updated_at: post.updatedAt.toISOString(), options: { media: { kind: "video" } } }, "unprocessable");
+    expect(JSON.stringify(bad)).toMatch(/hali qo'llanmaydi/);
+    const sent = await ok("send_distribution", { post_id: post.id, channel: "x", expected_updated_at: post.updatedAt.toISOString(), options: { link: { include: false } } });
+    expect(sent.distribution).toMatchObject({ status: "scheduled", options: expect.objectContaining({ link: { include: false, placement: "text" } }) });
+    expect(mock.calls).toHaveLength(0);
+    const row = (await db.select().from(s.distributions))[0]!;
+    expect(row.renderedText).not.toContain("https://");
+    await fx.clearAll();
+    const p2 = await ready("x");
+    const sch = await ok("schedule_distribution", { post_id: p2.id, channel: "x", expected_updated_at: p2.updatedAt.toISOString(), scheduled_at: "2026-11-27T09:00:00+05:00", preset_key: "short" });
+    expect(sch.distribution).toMatchObject({ status: "scheduled", presetKey: "short" });
+  });
+
+  it("set_distribution_plan uses the choice when no version/text/variant is passed; accepts preset_key; create/update version accept preset_key/options", async () => {
+    await fx.insertAccount("x", NOW);
+    const post = await fx.insertPost({ status: "draft", publishedAt: null });
+    await ok("set_distribution_choice", { post_id: post.id, channel: "x", kind: "preset", preset_key: "no-link" });
+    const plan = await ok("set_distribution_plan", { post_id: post.id, channel: "x", delay_minutes: 15 });
+    expect(plan.distribution).toMatchObject({ presetKey: "no-link", planDelayMinutes: 15 });
+    const plan2 = await ok("set_distribution_plan", { post_id: post.id, channel: "x", delay_minutes: 20, preset_key: "short" });
+    expect(plan2.distribution).toMatchObject({ presetKey: "short", planDelayMinutes: 20 });
+    expect((await ok("set_distribution_plan", { post_id: post.id, channel: "x", delay_minutes: 20, preset_key: "thread", dry_run: true })).canSet).toBe(true);
+
+    const v = await ok("create_distribution_version", { post_id: post.id, channel: "x", preset_key: "no-link", name: "Custom" });
+    expect(v.version).toMatchObject({ basePreset: "no-link", options: expect.objectContaining({ link: { include: false, placement: "none" } }) });
+    expect(v.version.text).not.toContain("https://");
+    const u = await ok("update_distribution_version", { version_id: v.version.id, options: { hashtags: { max: 1 } } });
+    expect(u.version).toMatchObject({ text: v.version.text, options: expect.objectContaining({ hashtags: { max: 1 } }) });
+    await fails("update_distribution_version", { version_id: v.version.id, options: { media: { kind: "images" } } }, "invalid_input");
+    await fails("create_distribution_version", { post_id: post.id, channel: "x", preset_key: "nope" }, "invalid_input");
+    expect(mock.calls).toHaveLength(0);
   });
 });

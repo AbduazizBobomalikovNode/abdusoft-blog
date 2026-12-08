@@ -3,7 +3,7 @@ import type { DistributionItemDto, DistributionVersionDto } from "@blog/shared";
 import { canAddVersion, initialVersionId, isVersionDirty, markPrimary, primaryOf, removeVersion, replaceVersion, saveStateLabel, versionLimitText, versionsOf } from "./distribution-versions";
 
 const ver = (id: string, over: Partial<DistributionVersionDto> = {}): DistributionVersionDto => ({
-  id, postId: "p", provider: "x", name: id, text: "t", imageChoice: "auto", linkMode: null, isPrimary: false, createdBy: null, createdVia: "web",
+  id, postId: "p", provider: "x", name: id, text: "t", imageChoice: "auto", linkMode: null, options: null, basePreset: null, isPrimary: false, createdBy: null, createdVia: "web",
   createdAt: "2026-11-26T10:00:00Z", updatedAt: "2026-11-26T10:00:00Z", ...over,
 });
 const item = (over: Partial<DistributionItemDto> = {}) => ({ status: "draft", versionId: null, ...over }) as DistributionItemDto;

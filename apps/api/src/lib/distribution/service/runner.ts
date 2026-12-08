@@ -232,6 +232,7 @@ export async function runDistribution(id: string, now: Date = distNow()): Promis
       ...(image ? { image } : {}),
       ...(plan.imageUrl && img ? { imageUrl: plan.imageUrl } : {}),
       ...(plan.linkMode ? { linkMode: plan.linkMode as DistributionLinkMode } : {}),
+      ...(plan.linkAttachment === false ? { linkAttachment: false } : {}),
       ...(providerId === "github" ? { latestPosts: await latestPublishedPosts(config.DISTRIBUTION_GITHUB_README_POSTS) } : {}),
       ...(row.partial && Object.keys(row.partial).length > 0 ? { resume: row.partial as PartialRefs } : {}),
       ...(thread ? { thread } : {}),

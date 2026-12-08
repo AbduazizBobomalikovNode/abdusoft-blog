@@ -29,5 +29,9 @@ describe("DISTRIBUTION_ENABLED off", () => {
     expect(tools.map((t) => t.name).filter((n) => /distribution/.test(n))).toEqual([]);
     const r = await callTool(app, token, "send_distribution", {});
     expect(r.isError || r.raw.error !== undefined).toBe(true);
+    for (const name of ["list_distribution_presets", "set_distribution_choice", "clear_distribution_choice"]) {
+      const x = await callTool(app, token, name, {});
+      expect(x.isError || x.raw.error !== undefined, name).toBe(true);
+    }
   });
 });

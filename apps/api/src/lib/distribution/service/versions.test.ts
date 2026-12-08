@@ -85,21 +85,27 @@ describe("distribution versions service", () => {
     expect((await v.createVersion(A(), post.id, "threads", { text: "ok" })).ok).toBe(true);
   });
 
-  it("primary is unique per post+channel: setting moves it, clear removes it, DB index forbids two", async () => {
+  it("primary is one choice per post+channel: setting moves it, clear removes it; the is_primary column is never written", async () => {
     const post = await fx.insertPost();
     const a = await mk(post.id, "x", { text: "a", makePrimary: true });
     const b = await mk(post.id, "x", { text: "b" });
     expect(a.isPrimary).toBe(true);
     const r = await v.setPrimary(A(), b.id);
     expect(r.ok && r.data.isPrimary).toBe(true);
+    const listed = await v.listVersions(post.id, "x");
+    expect(listed.ok && listed.data.filter((x) => x.isPrimary).map((x) => x.id)).toEqual([b.id]);
     const rows = await db.select().from(s.distributionVersions).where(eq(s.distributionVersions.postId, post.id));
-    expect(rows.filter((x) => x.isPrimary).map((x) => x.id)).toEqual([b.id]);
-    await expect(db.update(s.distributionVersions).set({ isPrimary: true }).where(eq(s.distributionVersions.id, a.id))).rejects.toBeTruthy();
+    expect(rows.filter((x) => x.isPrimary)).toEqual([]);
+    const choices = await db.select().from(s.distributionChoices).where(eq(s.distributionChoices.postId, post.id));
+    expect(choices).toEqual([expect.objectContaining({ provider: "x", kind: "version", versionId: b.id, presetKey: null })]);
+    await expect(db.insert(s.distributionChoices).values({ postId: post.id, provider: "x", kind: "version", versionId: a.id })).rejects.toBeTruthy();
     const other = await mk(post.id, "threads", { text: "c", makePrimary: true }); // boshqa kanal alohida asosiy
     expect(other.isPrimary).toBe(true);
     const cleared = await v.clearPrimary(A(), post.id, "x");
     expect(cleared.ok && cleared.data.cleared).toBe(1);
-    expect((await db.select().from(s.distributionVersions).where(eq(s.distributionVersions.id, b.id)))[0]!.isPrimary).toBe(false);
+    const after = await v.listVersions(post.id, "x");
+    expect(after.ok && after.data.some((x) => x.isPrimary)).toBe(false);
+    expect((await db.select().from(s.distributionChoices).where(eq(s.distributionChoices.postId, post.id))).map((c) => c.provider)).toEqual(["threads"]);
   });
 
   it("update: partial fields, optimistic expectedUpdatedAt conflict, delete primary leaves none", async () => {

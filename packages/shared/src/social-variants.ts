@@ -1,0 +1,476 @@
+import { z } from "zod";
+import { findUrls, graphemes, measureSocialText, type DistributionProviderId } from "./distribution.js";
+import { splitXThread, X_THREAD_MAX_PARTS } from "./x-thread.js";
+
+/**
+ * Tarqatish variantlari (presetlar) va `options` modeli. Hammasi SOF funksiya: web ko'rinishi va API yuborishi bir xil matnni oladi
+ * (`splitXThread` namunasi bo'yicha). Serverda AI yo'q: matn sarlavha, excerpt, maqola sarlavhalari, birinchi xatboshilar va teglardan
+ * deterministik quriladi va provayderning O'Z o'lchovida (`measureSocialText`) chegaraga sig'diriladi (gap oxirida kesiladi).
+ * Telegram bu tizimga kirmaydi (alohida `s/m/l/xl` tizimi).
+ */
+
+// --- Sxema ---
+
+export const DISTRIBUTION_LENGTHS = ["s", "m", "l"] as const;
+export type DistributionLength = (typeof DISTRIBUTION_LENGTHS)[number];
+
+export const DISTRIBUTION_LINK_PLACEMENTS = ["text", "card", "attachment", "reply", "bio", "none"] as const;
+export type DistributionLinkPlacement = (typeof DISTRIBUTION_LINK_PLACEMENTS)[number];
+
+export const DISTRIBUTION_MEDIA_KINDS = ["none", "image", "images", "video"] as const;
+export const DISTRIBUTION_MEDIA_SOURCES = ["auto", "cover", "og", "content"] as const;
+export const DISTRIBUTION_MEDIA_ITEM_KINDS = ["cover", "og", "content", "video"] as const;
+export const DISTRIBUTION_MEDIA_LAYOUTS = ["single", "carousel"] as const;
+/** Instagram caption'idagi hashtag chegarasi (2026-12-08 da telefonda kuzatilgan: 5 tadan ortig'ining `#` belgisi yo'qoladi). */
+export const INSTAGRAM_HASHTAG_LIMIT = 5;
+export const DISTRIBUTION_HASHTAGS_MAX = 30;
+
+const LengthSchema = z.enum(DISTRIBUTION_LENGTHS);
+const PlacementSchema = z.enum(DISTRIBUTION_LINK_PLACEMENTS);
+const MediaItemSchema = z.object({ url: z.string().min(1).max(2000), kind: z.enum(DISTRIBUTION_MEDIA_ITEM_KINDS) }).strict();
+const HashtagMaxSchema = z.number().int().min(0).max(DISTRIBUTION_HASHTAGS_MAX);
+
+/** To'liq sxema (2-fazada ham o'zgarmaydi). 1-fazada `media`ning bir qismi API qatlamida "hali qo'llanmaydi" deb rad etiladi, sxemada emas. */
+export const DistributionOptionsSchema = z
+  .object({
+    length: LengthSchema,
+    link: z.object({ include: z.boolean(), placement: PlacementSchema }).strict(),
+    hashtags: z.object({ max: HashtagMaxSchema }).strict(),
+    thread: z.object({ enabled: z.boolean(), numbering: z.boolean() }).strict().optional(),
+    media: z
+      .object({
+        kind: z.enum(DISTRIBUTION_MEDIA_KINDS),
+        source: z.enum(DISTRIBUTION_MEDIA_SOURCES),
+        items: z.array(MediaItemSchema).max(20).optional(),
+        layout: z.enum(DISTRIBUTION_MEDIA_LAYOUTS).optional(),
+      })
+      .strict(),
+  })
+  .strict();
+export type DistributionOptions = z.infer<typeof DistributionOptionsSchema>;
+
+/** Qisman (patch) shakl: API/MCP tanasida faqat o'zgartirilayotgan maydonlar; qolgani preset yoki provayder standartidan olinadi. */
+export const DistributionOptionsPatchSchema = z
+  .object({
+    length: LengthSchema.optional(),
+    link: z.object({ include: z.boolean().optional(), placement: PlacementSchema.optional() }).strict().optional(),
+    hashtags: z.object({ max: HashtagMaxSchema.optional() }).strict().optional(),
+    thread: z.object({ enabled: z.boolean().optional(), numbering: z.boolean().optional() }).strict().optional(),
+    media: z
+      .object({
+        kind: z.enum(DISTRIBUTION_MEDIA_KINDS).optional(),
+        source: z.enum(DISTRIBUTION_MEDIA_SOURCES).optional(),
+        items: z.array(MediaItemSchema).max(20).optional(),
+        layout: z.enum(DISTRIBUTION_MEDIA_LAYOUTS).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+export type DistributionOptionsPatch = z.infer<typeof DistributionOptionsPatchSchema>;
+
+export const DISTRIBUTION_PRESET_KEY_MAX = 40;
+
+export function mergeDistributionOptions(base: DistributionOptions, patch: DistributionOptionsPatch | null | undefined): DistributionOptions {
+  if (!patch) return base;
+  const thread = patch.thread ? { enabled: false, numbering: false, ...base.thread, ...stripUndefined(patch.thread) } : base.thread;
+  return {
+    length: patch.length ?? base.length,
+    link: { ...base.link, ...stripUndefined(patch.link ?? {}) },
+    hashtags: { ...base.hashtags, ...stripUndefined(patch.hashtags ?? {}) },
+    ...(thread ? { thread } : {}),
+    media: { ...base.media, ...stripUndefined(patch.media ?? {}) },
+  };
+}
+
+function stripUndefined<T extends object>(o: T): T {
+  return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
+}
+
+// --- Provayder qoidalari ---
+
+/** Matn chegaralari (API provayderlarining `limits.textMax` bilan bir xil; API testi tengligini tekshiradi). */
+export const SOCIAL_TEXT_LIMITS: Record<Exclude<DistributionProviderId, "github">, number> = { linkedin: 3000, x: 280, threads: 500, instagram: 2200 };
+
+/** Har provayder uchun ruxsat etilgan havola joylari. `reply` (birinchi izoh/javob) 3–4-fazada qo'shiladi. */
+export const PROVIDER_LINK_PLACEMENTS: Record<DistributionProviderId, readonly DistributionLinkPlacement[]> = {
+  linkedin: ["text", "card", "none"],
+  x: ["text", "none"],
+  threads: ["text", "attachment", "none"],
+  instagram: ["text", "bio", "none"],
+  github: ["none"],
+};
+
+export const DISTRIBUTION_PLACEMENT_LABELS: Record<DistributionLinkPlacement, string> = {
+  text: "Matnda",
+  card: "Karta",
+  attachment: "Havola kartasi (ilova)",
+  reply: "Javobda",
+  bio: "Bio'da",
+  none: "Havolasiz",
+};
+
+export function defaultDistributionOptions(provider: DistributionProviderId): DistributionOptions {
+  const image = { kind: "image", source: "auto" } as const;
+  switch (provider) {
+    case "linkedin":
+      return { length: "m", link: { include: true, placement: "card" }, hashtags: { max: 3 }, media: image };
+    case "x":
+      return { length: "m", link: { include: true, placement: "text" }, hashtags: { max: 2 }, thread: { enabled: false, numbering: false }, media: image };
+    case "threads":
+      return { length: "m", link: { include: true, placement: "attachment" }, hashtags: { max: 0 }, media: image };
+    case "instagram":
+      return { length: "m", link: { include: false, placement: "none" }, hashtags: { max: INSTAGRAM_HASHTAG_LIMIT }, media: image };
+    default:
+      return { length: "s", link: { include: false, placement: "none" }, hashtags: { max: 0 }, media: { kind: "none", source: "auto" } };
+  }
+}
+
+/** Provayderga xos qoidalar (sxemadan tashqari). `null` — yaroqli. 1-faza media cheklovi BU YERDA emas (API qatlamida). */
+export function validateDistributionOptions(provider: DistributionProviderId, o: DistributionOptions): string | null {
+  if (provider === "github") return "GitHub README bloki avtomatik yig'iladi — variantlar yo'q";
+  if (o.link.include && !PROVIDER_LINK_PLACEMENTS[provider].includes(o.link.placement)) {
+    return `Havola joyi «${o.link.placement}» bu kanalda qo'llanmaydi (ruxsat: ${PROVIDER_LINK_PLACEMENTS[provider].join(", ")})`;
+  }
+  if (provider === "instagram" && o.hashtags.max > INSTAGRAM_HASHTAG_LIMIT) return `Instagram: ko'pi bilan ${INSTAGRAM_HASHTAG_LIMIT} ta hashtag (ko'pi ishlamaydi)`;
+  if (o.thread?.enabled && provider !== "x") return "Zanjir (thread) rejimi faqat X uchun";
+  if (o.thread?.numbering && provider !== "x") return "Zanjir raqamlash faqat X uchun";
+  if (o.media.kind === "images" && o.media.layout === "single") return "Bir nechta rasm uchun layout «single» bo'lmaydi";
+  return null;
+}
+
+/** `options.media` -> eski `imageChoice` (moslik: yuborish yo'li hamon `imageChoice` bilan ishlaydi). 1-faza: faqat none|image + auto|cover|og. */
+export function mediaToImageChoice(media: DistributionOptions["media"]): "auto" | "cover" | "og" | "none" {
+  if (media.kind === "none") return "none";
+  return media.source === "cover" || media.source === "og" ? media.source : "auto";
+}
+
+export function imageChoiceToMedia(choice: "auto" | "cover" | "og" | "none"): DistributionOptions["media"] {
+  return choice === "none" ? { kind: "none", source: "auto" } : { kind: "image", source: choice };
+}
+
+/** Amalda ishlatiladigan havola joyi: Threads'da rasmli postda `link_attachment` ishlamaydi -> havola matnga tushadi. */
+export function effectiveLinkPlacement(provider: DistributionProviderId, o: DistributionOptions): DistributionLinkPlacement {
+  if (!o.link.include) return "none";
+  if (provider === "threads" && o.link.placement === "attachment" && o.media.kind !== "none") return "text";
+  return o.link.placement;
+}
+
+/** LinkedIn: `card` — article kartasi (havola matnda emas), qolganlari — "matn + havola" rejimi. */
+export function variantLinkMode(o: DistributionOptions): "article" | "text" {
+  return o.link.include && o.link.placement === "card" ? "article" : "text";
+}
+
+// --- Presetlar ---
+
+export interface DistributionPreset {
+  key: string;
+  label: string;
+  description: string;
+  options: DistributionOptions;
+}
+
+const IMG = { kind: "image", source: "auto" } as const;
+const NO_IMG = { kind: "none", source: "auto" } as const;
+
+export const DISTRIBUTION_PRESETS: Record<DistributionProviderId, readonly DistributionPreset[]> = {
+  linkedin: [
+    { key: "short-card", label: "Qisqa + karta", description: "Qisqa matn va maqola kartasi (havola kartada).", options: { length: "s", link: { include: true, placement: "card" }, hashtags: { max: 3 }, media: IMG } },
+    { key: "medium-text", label: "O'rta matn", description: "~1200 belgi, havola matnda.", options: { length: "m", link: { include: true, placement: "text" }, hashtags: { max: 3 }, media: IMG } },
+    { key: "full-text", label: "To'liq matn", description: "~2800 belgi, 3 ta hashtag, havola matnda.", options: { length: "l", link: { include: true, placement: "text" }, hashtags: { max: 3 }, media: IMG } },
+  ],
+  x: [
+    { key: "short", label: "Qisqa", description: "Sarlavha va havola.", options: { length: "s", link: { include: true, placement: "text" }, hashtags: { max: 0 }, thread: { enabled: false, numbering: false }, media: IMG } },
+    { key: "no-link", label: "Havolasiz", description: "Havolasiz (arzon) post.", options: { length: "m", link: { include: false, placement: "none" }, hashtags: { max: 2 }, thread: { enabled: false, numbering: false }, media: IMG } },
+    { key: "thread", label: "Zanjir", description: "5–8 tvitli zanjir, havola oxirgi tvitda.", options: { length: "l", link: { include: true, placement: "text" }, hashtags: { max: 2 }, thread: { enabled: true, numbering: true }, media: IMG } },
+  ],
+  threads: [
+    { key: "short-link", label: "Qisqa + havola", description: "Matn va havola kartasi (link_attachment).", options: { length: "s", link: { include: true, placement: "attachment" }, hashtags: { max: 0 }, media: NO_IMG } },
+    { key: "medium-image", label: "Rasm + matn", description: "Rasm va o'rta matn; havola matnda.", options: { length: "m", link: { include: true, placement: "text" }, hashtags: { max: 0 }, media: IMG } },
+    { key: "long", label: "Uzun", description: "500 gacha uzun matn, havola kartasi.", options: { length: "l", link: { include: true, placement: "attachment" }, hashtags: { max: 0 }, media: NO_IMG } },
+  ],
+  instagram: [
+    { key: "short", label: "Qisqa", description: "~300 belgi, 5 hashtag, havolasiz.", options: { length: "s", link: { include: false, placement: "none" }, hashtags: { max: INSTAGRAM_HASHTAG_LIMIT }, media: IMG } },
+    { key: "medium", label: "O'rta", description: "~1000 belgi, 5 hashtag, havolasiz.", options: { length: "m", link: { include: false, placement: "none" }, hashtags: { max: INSTAGRAM_HASHTAG_LIMIT }, media: IMG } },
+    { key: "full", label: "To'liq", description: "~2100 belgi, 5 hashtag, havolasiz.", options: { length: "l", link: { include: false, placement: "none" }, hashtags: { max: INSTAGRAM_HASHTAG_LIMIT }, media: IMG } },
+  ],
+  github: [],
+};
+
+export function findDistributionPreset(provider: DistributionProviderId, key: string): DistributionPreset | null {
+  return DISTRIBUTION_PRESETS[provider].find((p) => p.key === key) ?? null;
+}
+
+// --- Matn qurish ---
+
+export interface SocialPostInput {
+  title: string;
+  excerpt: string | null;
+  /** Maqolaning to'liq https URL'i. */
+  url: string;
+  tags: readonly string[];
+  /** Maqolaning oddiy matni (`posts.content_text`): birinchi xatboshilar shundan olinadi. */
+  contentText?: string | null | undefined;
+  /** Maqola sarlavhalari (TOC), tartib bilan. */
+  headings?: readonly string[] | undefined;
+}
+
+export interface SocialVariant {
+  text: string;
+  /** Faqat X zanjiri: bo'laklar (matn `---` ajratgichlari bilan shulardan yig'ilgan). */
+  threadParts: string[] | null;
+  linkPlacement: DistributionLinkPlacement;
+  hashtags: string[];
+  /** Havola (URL) matnning o'zida bormi. */
+  urlInText: boolean;
+}
+
+/** Matn uzunligi maqsadi (provayder o'lchovida); chegaradan oshmaydi. */
+const TARGETS: Record<Exclude<DistributionProviderId, "github">, Record<DistributionLength, number>> = {
+  linkedin: { s: 300, m: 1200, l: 2800 },
+  x: { s: 280, m: 280, l: 280 },
+  threads: { s: 200, m: 380, l: 480 },
+  instagram: { s: 300, m: 1000, l: 2100 },
+};
+
+const APOSTROPHES = "'`´‘’ʻʼ′‵";
+const UZ_APOS = new RegExp(`(\\p{L})[${APOSTROPHES}](?=\\p{L})`, "gu");
+
+/** O'zbek lotin apostroflari (API `text.ts` bilan bir xil; API testi tengligini tekshiradi). */
+export function normalizeUzbekApostrophes(text: string): string {
+  return text.replace(UZ_APOS, (_m, prev: string) => (/[oOgG]/.test(prev) ? `${prev}ʻ` : `${prev}ʼ`));
+}
+
+export function toHashtag(tag: string): string | null {
+  const parts = tag
+    .normalize("NFC")
+    .replace(new RegExp(`(?<=\\p{L})[${APOSTROPHES}](?=\\p{L})`, "gu"), "")
+    .split(/[^\p{L}\p{N}]+/u)
+    .map((p) => p.replace(/[ʻʼ]/g, ""))
+    .filter(Boolean);
+  if (parts.length === 0) return null;
+  const word = parts.map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join("");
+  if (/^\p{N}+$/u.test(word)) return null;
+  return `#${word}`;
+}
+
+export function toHashtags(tags: readonly string[], max: number): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  if (max <= 0) return out;
+  for (const t of tags) {
+    const h = toHashtag(t);
+    if (!h || seen.has(h.toLowerCase())) continue;
+    seen.add(h.toLowerCase());
+    out.push(h);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+type Measure = (s: string) => number;
+
+/** Oxiridan "…" bilan, grafema chegarasida, URL ichida kesmasdan qisqartiradi (API `truncateTo` bilan bir xil). */
+export function truncateSocialText(text: string, limit: number, counter: Measure): string {
+  if (counter(text) <= limit) return text;
+  const gs = graphemes(text);
+  const urls = findUrls(text);
+  const build = (n: number) => {
+    let prefix = gs.slice(0, n).join("");
+    for (const u of urls) {
+      if (u.start < prefix.length && prefix.length < u.end) {
+        prefix = text.slice(0, u.start);
+        break;
+      }
+    }
+    return `${prefix.trimEnd()}…`;
+  };
+  let lo = 0;
+  let hi = gs.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (counter(build(mid)) <= limit) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo === 0 ? "" : build(lo);
+}
+
+function splitSentences(text: string): string[] {
+  // Gap oxiri: tinish belgisi + bo'shliq/oxir ("Node.js"dagi nuqta gapni bo'lmaydi).
+  const m = text.match(/.+?(?:[.!?…]+["'»”’)\]]*(?=\s|$)|$)/gsu);
+  return (m ?? [text]).map((s) => s.trim()).filter(Boolean);
+}
+
+/** Gap chegarasida sig'dirish: avval to'liq gaplar, birinchi gapning o'zi sig'masa — so'z chegarasida "…" bilan. */
+function fitSentences(text: string, budget: number, counter: Measure): string {
+  if (budget <= 0) return "";
+  if (counter(text) <= budget) return text;
+  let acc = "";
+  for (const s of splitSentences(text)) {
+    const next = acc ? `${acc} ${s}` : s;
+    if (counter(next) > budget) break;
+    acc = next;
+  }
+  return acc || truncateSocialText(text, budget, counter);
+}
+
+function paragraphsOf(post: SocialPostInput, norm: (s: string) => string): string[] {
+  const text = (post.contentText ?? "").replace(/\r\n?/g, "\n");
+  const known = new Set([post.title, ...(post.headings ?? [])].map((s) => norm(s.trim()).toLowerCase()));
+  const excerpt = post.excerpt ? norm(post.excerpt.trim()).toLowerCase() : "";
+  const out: string[] = [];
+  for (const raw of text.split(/\n+/)) {
+    const p = norm(raw.replace(/\s+/g, " ").trim());
+    if (p.length < 40) continue;
+    const low = p.toLowerCase();
+    if (known.has(low) || (excerpt && (excerpt.startsWith(low) || low.startsWith(excerpt)))) continue;
+    out.push(p);
+  }
+  return out;
+}
+
+const FOLLOW_PHRASE = "To'liq maqola:";
+const BIO_PHRASE = "Havola profil havolasida (bio).";
+
+function composeTail(provider: DistributionProviderId, post: SocialPostInput, o: DistributionOptions, placement: DistributionLinkPlacement, withTags: boolean): { text: string; hashtags: string[]; urlInText: boolean } {
+  const hashtags = withTags ? toHashtags(post.tags, o.hashtags.max) : [];
+  const link = placement === "text" ? post.url : placement === "bio" ? BIO_PHRASE : "";
+  void provider;
+  return { text: [hashtags.join(" "), link].filter(Boolean).join("\n\n"), hashtags, urlInText: placement === "text" };
+}
+
+function buildSingle(provider: Exclude<DistributionProviderId, "github">, post: SocialPostInput, o: DistributionOptions, placement: DistributionLinkPlacement): SocialVariant {
+  const norm = normalizeUzbekApostrophes;
+  const measure: Measure = (s) => measureSocialText(provider, s);
+  const limit = SOCIAL_TEXT_LIMITS[provider];
+  const target = Math.min(TARGETS[provider][o.length], limit);
+  const title = norm(post.title.trim());
+  const excerpt = post.excerpt ? norm(post.excerpt.trim()) : "";
+
+  const attempt = (withTags: boolean) => {
+    const tail = composeTail(provider, post, o, placement, withTags);
+    const tailCost = tail.text ? measure(`\n\n${tail.text}`) : 0;
+    const budget = target - tailCost;
+    return { tail, budget };
+  };
+  let { tail, budget } = attempt(true);
+  // Sarlavhaga ham joy qolmasa: avval hashtag'lar tashlanadi.
+  if (budget < Math.min(measure(title), 24) && tail.hashtags.length > 0) ({ tail, budget } = attempt(false));
+  const room = Math.max(0, budget);
+  let body = measure(title) <= room ? title : truncateSocialText(title, room, measure);
+
+  const addBlock = (block: string): boolean => {
+    if (!block) return true;
+    const sep = body ? "\n\n" : "";
+    const free = room - measure(`${body}${sep}`);
+    if (measure(block) <= free) {
+      body = `${body}${sep}${block}`;
+      return true;
+    }
+    const fitted = fitSentences(block, free, measure);
+    if (fitted && measure(fitted) >= 40) body = `${body}${sep}${fitted}`;
+    return false;
+  };
+
+  const fullTitle = measure(title) <= room;
+  if (fullTitle) {
+    const wantsMore = provider === "x" ? o.length !== "s" : true;
+    if (wantsMore) {
+      let go = addBlock(excerpt);
+      const paras = paragraphsOf(post, norm);
+      if (go && o.length !== "s") {
+        const headings = (post.headings ?? []).map((h) => norm(h.trim())).filter(Boolean);
+        if (o.length === "l" && provider !== "x" && headings.length >= 2) {
+          const lines: string[] = [];
+          for (const h of headings.slice(0, 6)) {
+            const next = [...lines, `• ${h}`].join("\n");
+            if (measure(`${body}\n\n${next}`) > room) break;
+            lines.push(`• ${h}`);
+          }
+          if (lines.length >= 2) body = `${body}\n\n${lines.join("\n")}`;
+        }
+        const maxParas = o.length === "m" ? 6 : 30;
+        for (const p of paras.slice(0, maxParas)) {
+          go = addBlock(p);
+          if (!go) break;
+        }
+      }
+    }
+  }
+  let text = [body, tail.text].filter(Boolean).join("\n\n");
+  if (measure(text) > limit) text = truncateSocialText(text, limit, measure);
+  return { text, threadParts: null, linkPlacement: placement, hashtags: tail.hashtags, urlInText: tail.urlInText && text.includes(post.url) };
+}
+
+function buildXThread(post: SocialPostInput, o: DistributionOptions, placement: DistributionLinkPlacement): SocialVariant {
+  const norm = normalizeUzbekApostrophes;
+  const limit = SOCIAL_TEXT_LIMITS.x;
+  const numbering = o.thread?.numbering === true;
+  // " i/n" (<= 5 belgi, vazn 5): raqamlash yoqilgan bo'lsa har bir bo'lakdan ajratib qo'yiladi.
+  const partLimit = limit - (numbering ? 5 : 0);
+  const measure: Measure = (s) => measureSocialText("x", s);
+  const title = norm(post.title.trim());
+  const excerpt = post.excerpt ? norm(post.excerpt.trim()) : "";
+  const maxMiddle = o.length === "s" ? 2 : o.length === "m" ? 4 : 6;
+
+  const first = excerpt && measure(`${title}\n\n${excerpt}`) <= partLimit ? `${title}\n\n${excerpt}` : measure(title) <= partLimit ? title : truncateSocialText(title, partLimit, measure);
+  const middle: string[] = [];
+  if (excerpt && first === title) {
+    const fitted = fitSentences(excerpt, partLimit, measure);
+    if (fitted && fitted !== title) middle.push(fitted);
+  }
+  const headings = (post.headings ?? []).map((h) => norm(h.trim())).filter(Boolean);
+  if (o.length === "l" && headings.length >= 2) {
+    const lines: string[] = [];
+    for (const h of headings.slice(0, 6)) {
+      if (measure([...lines, `• ${h}`].join("\n")) > partLimit) break;
+      lines.push(`• ${h}`);
+    }
+    if (lines.length >= 2) middle.push(lines.join("\n"));
+  }
+  for (const para of paragraphsOf(post, norm)) {
+    if (middle.length >= maxMiddle) break;
+    let acc = "";
+    for (const s of splitSentences(para)) {
+      const next = acc ? `${acc} ${s}` : s;
+      if (measure(next) > partLimit) {
+        if (acc) {
+          if (middle.length < maxMiddle) middle.push(acc);
+          acc = measure(s) <= partLimit ? s : truncateSocialText(s, partLimit, measure);
+        } else acc = truncateSocialText(s, partLimit, measure);
+        if (middle.length >= maxMiddle) {
+          acc = "";
+          break;
+        }
+      } else acc = next;
+    }
+    if (acc && middle.length < maxMiddle) middle.push(acc);
+  }
+
+  const hashtags = toHashtags(post.tags, o.hashtags.max);
+  const closing: string[] = [];
+  if (placement === "text") closing.push(`${FOLLOW_PHRASE} ${post.url}`);
+  if (hashtags.length > 0) closing.push(hashtags.join(" "));
+  let last = closing.join("\n\n");
+  if (last && measure(last) > partLimit) last = placement === "text" ? `${FOLLOW_PHRASE} ${post.url}` : "";
+  if (last && measure(last) > partLimit) last = post.url;
+  const parts = [first, ...middle.slice(0, maxMiddle), ...(last ? [last] : [])].slice(0, 8);
+  const text = parts.join("\n\n---\n\n");
+  return { text, threadParts: parts, linkPlacement: placement, hashtags: last.includes("#") ? hashtags : [], urlInText: placement === "text" && last.includes(post.url) };
+}
+
+/**
+ * Variant matnini deterministik quradi. Natija provayderning o'z o'lchovida chegaradan oshmaydi (tekshiruv: `social-variants.test.ts`).
+ * X zanjir rejimida matn `---` ajratgichli bo'laklardan iborat (`splitXThread` bilan mos).
+ */
+export function buildSocialVariant(provider: DistributionProviderId, post: SocialPostInput, options: DistributionOptions): SocialVariant {
+  if (provider === "github") return { text: "", threadParts: null, linkPlacement: "none", hashtags: [], urlInText: false };
+  const placement = effectiveLinkPlacement(provider, options);
+  if (provider === "x" && options.thread?.enabled) return buildXThread(post, options, placement);
+  return buildSingle(provider, post, options, placement);
+}
+
+/** Zanjir bo'laklari sonini tekshirish uchun yordamchi (X). */
+export function xThreadPartCount(text: string, numbering: boolean): number {
+  return splitXThread(text, { numbering, maxParts: X_THREAD_MAX_PARTS }).count;
+}

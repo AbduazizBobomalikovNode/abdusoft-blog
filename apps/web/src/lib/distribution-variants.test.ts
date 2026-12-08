@@ -1,0 +1,179 @@
+import { describe, expect, it } from "vitest";
+import { defaultDistributionOptions, type DistributionChoiceDto, type DistributionOptions, type DistributionPresetPreview, type DistributionVersionDto } from "@blog/shared";
+import {
+  changeOptions, choiceActionLabel, customVersionName, hasUnsavedManualEdits, hashtagMaxFor, isChosenPreset, isChosenVersion, legacyFromOptions, linkPlacementsFor, optionsEqual,
+  optionsFromLegacy, placementLabel, presetCardView, variantBody,
+} from "./distribution-variants";
+import { isVersionDirty } from "./distribution-versions";
+
+const preset = (over: Partial<DistributionPresetPreview> = {}): DistributionPresetPreview => ({
+  key: "short", label: "Qisqa", description: "d", options: defaultDistributionOptions("instagram"), text: "t", length: 120, limit: 2200, unit: "characters" as DistributionPresetPreview["unit"],
+  threadParts: null, linkPlacement: "none", hashtagCount: 5, checks: [], errorCount: 0, warnCount: 0, canSend: true, ...over,
+});
+const choice = (over: Partial<DistributionChoiceDto> = {}): DistributionChoiceDto => ({ postId: "p", provider: "x", kind: "preset", presetKey: "short", versionId: null, setBy: null, setAt: "2026-12-08T10:00:00Z", ...over });
+
+describe("link placements and hashtag limits per provider", () => {
+  it("offers only placements allowed for the provider (no 'none': off is include=false)", () => {
+    expect(linkPlacementsFor("linkedin")).toEqual(["text", "card"]);
+    expect(linkPlacementsFor("x")).toEqual(["text"]);
+    expect(linkPlacementsFor("threads")).toEqual(["text", "attachment"]);
+    expect(linkPlacementsFor("instagram")).toEqual(["text", "bio"]);
+  });
+
+  it("caps hashtags at 5 on Instagram and 10 elsewhere", () => {
+    expect(hashtagMaxFor("instagram")).toBe(5);
+    expect(hashtagMaxFor("linkedin")).toBe(10);
+  });
+
+  it("labels placements in Uzbek; unknown values pass through", () => {
+    expect(placementLabel("card")).toBe("Karta");
+    expect(placementLabel("none")).toBe("Havolasiz");
+    expect(placementLabel("zzz")).toBe("zzz");
+  });
+});
+
+describe("changeOptions", () => {
+  const ig = defaultDistributionOptions("instagram");
+  const x = defaultDistributionOptions("x");
+
+  it("length and image map to options", () => {
+    expect(changeOptions("instagram", ig, { kind: "length", value: "l" }).length).toBe("l");
+    expect(changeOptions("instagram", ig, { kind: "image", value: "none" }).media).toEqual({ kind: "none", source: "auto" });
+    expect(changeOptions("instagram", ig, { kind: "image", value: "og" }).media).toEqual({ kind: "image", source: "og" });
+  });
+
+  it("hashtags are clamped to 0..max (Instagram 5)", () => {
+    expect(changeOptions("instagram", ig, { kind: "hashtags", value: 9 }).hashtags.max).toBe(5);
+    expect(changeOptions("instagram", ig, { kind: "hashtags", value: -2 }).hashtags.max).toBe(0);
+    expect(changeOptions("linkedin", defaultDistributionOptions("linkedin"), { kind: "hashtags", value: 7 }).hashtags.max).toBe(7);
+  });
+
+  it("turning the link on picks an allowed placement; off sets placement none", () => {
+    const on = changeOptions("instagram", ig, { kind: "linkInclude", value: true });
+    expect(on.link).toEqual({ include: true, placement: "text" });
+    expect(changeOptions("instagram", on, { kind: "linkInclude", value: false }).link).toEqual({ include: false, placement: "none" });
+    // joriy joy ruxsat etilgan bo'lsa saqlanadi
+    const card = { ...defaultDistributionOptions("linkedin") };
+    expect(changeOptions("linkedin", card, { kind: "linkInclude", value: true }).link.placement).toBe("card");
+  });
+
+  it("refuses a placement the provider does not allow", () => {
+    expect(changeOptions("x", x, { kind: "linkPlacement", value: "card" })).toBe(x);
+    expect(changeOptions("linkedin", defaultDistributionOptions("linkedin"), { kind: "linkPlacement", value: "text" }).link).toEqual({ include: true, placement: "text" });
+  });
+
+  it("thread is X-only and keeps numbering", () => {
+    expect(changeOptions("x", x, { kind: "threadEnabled", value: true }).thread).toEqual({ enabled: true, numbering: false });
+    const numbered = changeOptions("x", changeOptions("x", x, { kind: "threadEnabled", value: true }), { kind: "threadNumbering", value: true });
+    expect(numbered.thread).toEqual({ enabled: true, numbering: true });
+    expect(changeOptions("threads", defaultDistributionOptions("threads"), { kind: "threadEnabled", value: true }).thread).toBeUndefined();
+  });
+});
+
+describe("legacy <-> options", () => {
+  it("overlays the row's old fields on the provider default", () => {
+    const o = optionsFromLegacy("x", null, { imageChoice: "none", linkMode: "article", xThread: true, xThreadNumbering: true });
+    expect(o.media.kind).toBe("none");
+    expect(o.thread).toEqual({ enabled: true, numbering: true });
+    const li = optionsFromLegacy("linkedin", defaultDistributionOptions("linkedin"), { imageChoice: "auto", linkMode: "text", xThread: false, xThreadNumbering: false });
+    expect(li.link).toEqual({ include: true, placement: "text" });
+  });
+
+  it("derives the old fields from options", () => {
+    const o: DistributionOptions = { ...defaultDistributionOptions("x"), media: { kind: "image", source: "cover" }, thread: { enabled: true, numbering: false } };
+    expect(legacyFromOptions("x", o)).toMatchObject({ imageChoice: "cover", xThread: true, xThreadNumbering: false });
+    expect(legacyFromOptions("linkedin", { ...defaultDistributionOptions("linkedin"), link: { include: false, placement: "none" } }).linkMode).toBe("text");
+    expect(legacyFromOptions("linkedin", defaultDistributionOptions("linkedin")).linkMode).toBe("article");
+    expect(legacyFromOptions("instagram", defaultDistributionOptions("instagram")).xThread).toBe(false);
+  });
+});
+
+describe("variantBody / optionsEqual", () => {
+  it("sends only presetKey+options when a variant is selected, nothing otherwise", () => {
+    const options = defaultDistributionOptions("instagram");
+    expect(variantBody(null)).toEqual({});
+    expect(variantBody({ presetKey: "short", options })).toEqual({ presetKey: "short", options });
+    expect(variantBody({ presetKey: null, options })).toEqual({ options });
+    expect("imageChoice" in variantBody({ presetKey: "short", options })).toBe(false);
+  });
+
+  it("compares options regardless of key order", () => {
+    const a = defaultDistributionOptions("linkedin");
+    const b: DistributionOptions = { media: a.media, hashtags: a.hashtags, link: { placement: a.link.placement, include: a.link.include }, length: a.length };
+    expect(optionsEqual(a, b)).toBe(true);
+    expect(optionsEqual(a, { ...b, length: "l" })).toBe(false);
+    expect(optionsEqual(null, undefined)).toBe(true);
+    expect(optionsEqual(a, null)).toBe(false);
+  });
+});
+
+describe("hasUnsavedManualEdits (preset switch confirmation)", () => {
+  it("asks when the text differs from the variant text and no version is selected", () => {
+    expect(hasUnsavedManualEdits({ text: "men yozdim", defaultText: "variant", versionSelected: false, versionDirty: false })).toBe(true);
+    expect(hasUnsavedManualEdits({ text: "variant", defaultText: "variant", versionSelected: false, versionDirty: false })).toBe(false);
+    expect(hasUnsavedManualEdits({ text: "  ", defaultText: "variant", versionSelected: false, versionDirty: false })).toBe(false);
+    expect(hasUnsavedManualEdits({ text: "", defaultText: "", versionSelected: false, versionDirty: false })).toBe(false);
+  });
+
+  it("with a named version selected only an unsaved change counts (saved text is not lost)", () => {
+    expect(hasUnsavedManualEdits({ text: "x", defaultText: "y", versionSelected: true, versionDirty: false })).toBe(false);
+    expect(hasUnsavedManualEdits({ text: "x", defaultText: "y", versionSelected: true, versionDirty: true })).toBe(true);
+  });
+});
+
+describe("preset cards", () => {
+  it("shows N/limit, link and hashtag count", () => {
+    const v = presetCardView(preset({ length: 280, limit: 280, linkPlacement: "text", hashtagCount: 2 }));
+    expect(v.counter).toBe("280/280");
+    expect(v.linkLabel).toBe("Havola: Matnda");
+    expect(v.hashtagLabel).toBe("2 ta hashtag");
+    expect(v.tone).toBe("ok");
+    expect(presetCardView(preset({ linkPlacement: "none", hashtagCount: 0 }))).toMatchObject({ linkLabel: "Havolasiz", hashtagLabel: "Hashtagsiz" });
+  });
+
+  it("error beats warn; over-limit is flagged", () => {
+    expect(presetCardView(preset({ errorCount: 1, warnCount: 2 })).tone).toBe("error");
+    expect(presetCardView(preset({ warnCount: 1 })).tone).toBe("warn");
+    expect(presetCardView(preset({ length: 3000, limit: 2200 })).over).toBe(true);
+    expect(presetCardView(preset({ limit: null })).counter).toBe("120");
+  });
+});
+
+describe("choice helpers", () => {
+  it("matches the chosen preset or version", () => {
+    expect(isChosenPreset(choice(), "short")).toBe(true);
+    expect(isChosenPreset(choice(), "other")).toBe(false);
+    expect(isChosenPreset(null, "short")).toBe(false);
+    const vc = choice({ kind: "version", presetKey: null, versionId: "v1" });
+    expect(isChosenVersion(vc, "v1")).toBe(true);
+    expect(isChosenVersion(vc, null)).toBe(false);
+    expect(isChosenPreset(vc, "short")).toBe(false);
+  });
+
+  it("labels the action and builds the custom version name within 80 chars", () => {
+    expect(choiceActionLabel(false)).toBe("Asosiy qilish");
+    expect(choiceActionLabel(true)).toBe("Asosiylikni olib tashlash");
+    expect(customVersionName("Qisqa")).toBe("Qisqa (custom)");
+    expect(customVersionName("x".repeat(200))).toHaveLength(80);
+  });
+});
+
+describe("version dirty check with options", () => {
+  const ver = (over: Partial<DistributionVersionDto> = {}): DistributionVersionDto => ({
+    id: "v", postId: "p", provider: "instagram", name: "n", text: "t", imageChoice: "auto", linkMode: null, options: defaultDistributionOptions("instagram"), basePreset: "short", isPrimary: false,
+    createdBy: null, createdVia: "web", createdAt: "2026-12-08T10:00:00Z", updatedAt: "2026-12-08T10:00:00Z", ...over,
+  });
+
+  it("compares options when the editor has them", () => {
+    const o = defaultDistributionOptions("instagram");
+    expect(isVersionDirty(ver(), { text: "t", imageChoice: "auto", linkMode: null, options: o })).toBe(false);
+    expect(isVersionDirty(ver(), { text: "t", imageChoice: "auto", linkMode: null, options: { ...o, length: "l" } })).toBe(true);
+    expect(isVersionDirty(ver({ options: null }), { text: "t", imageChoice: "auto", linkMode: null, options: o })).toBe(true);
+    expect(isVersionDirty(ver(), { text: "u", imageChoice: "auto", linkMode: null, options: o })).toBe(true);
+  });
+
+  it("falls back to the old fields without options", () => {
+    expect(isVersionDirty(ver({ options: null }), { text: "t", imageChoice: "auto", linkMode: null })).toBe(false);
+    expect(isVersionDirty(ver({ options: null }), { text: "t", imageChoice: "og", linkMode: null })).toBe(true);
+  });
+});

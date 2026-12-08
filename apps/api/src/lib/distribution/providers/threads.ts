@@ -189,7 +189,9 @@ export function createThreadsProvider(options: ThreadsOptions = {}): Distributio
       if (urls > 5) out.push(check({ id: "text.links", group: "text", status: "error", title: "Havolalar", message: "Matnda 5 tadan ortiq havola bo'lmasligi kerak", value: String(urls), limit: "5" }));
       if (!isPublicHttpsUrl(input.post.url)) out.push(check({ id: "config.url", group: "config", status: "error", title: "Havola", message: "Maqola havolasi ochiq https URL bo'lishi kerak", value: input.post.url }));
       if (input.imageUrl || input.image) {
-        out.push(check({ id: "media.link", group: "media", status: "warn", title: "Havola kartasi", message: "Rasmli postda havola kartasi (link_attachment) ishlamaydi — havola faqat matnda bo'ladi", value: null }));
+        // Rasmli postda `link_attachment` ishlamaydi: havola matnda bo'lsa — muammo yo'q (variantlar shuni qiladi), bo'lmasa — ogohlantirish.
+        const urlInText = findUrls(text).some((u) => text.slice(u.start, u.end) === input.post.url);
+        out.push(check({ id: "media.link", group: "media", status: urlInText ? "ok" : "warn", title: "Havola kartasi", message: urlInText ? "Rasmli postda havola matnda" : "Rasmli postda havola kartasi (link_attachment) ishlamaydi — havola faqat matnda bo'ladi", value: null }));
         if (input.imageUrl && !isPublicHttpsUrl(input.imageUrl)) out.push(check({ id: "media.url", group: "media", status: "error", title: "Rasm URL", message: "Rasm ommaviy https URL bo'lishi kerak (Threads uni o'zi yuklab oladi)", value: input.imageUrl, imageUrl: input.imageUrl }));
         if (!input.imageUrl) out.push(check({ id: "media.url", group: "media", status: "error", title: "Rasm URL", message: "Rasm ommaviy https URL orqali beriladi", value: null }));
         if (input.image) {
@@ -222,7 +224,7 @@ export function createThreadsProvider(options: ThreadsOptions = {}): Distributio
           method: "POST",
           url: threadsUrl(`${account.externalId}/threads`),
           headers: form,
-          body: toGraphForm(buildThreadsContainerParams({ text: input.text, linkUrl: imageUrl ? undefined : postUrl, imageUrl, accessToken: token })),
+          body: toGraphForm(buildThreadsContainerParams({ text: input.text, linkUrl: imageUrl || input.linkAttachment === false ? undefined : postUrl, imageUrl, accessToken: token })),
           mode: "safe_write",
         });
         if (created.status < 200 || created.status >= 300) throw http.fail(created, "safe_write", ref).with({ step: "container" });

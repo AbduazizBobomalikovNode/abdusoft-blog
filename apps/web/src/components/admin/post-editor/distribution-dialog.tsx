@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ExternalLink } from "lucide-react";
 import { toast } from "sonner";
-import { splitXThread, type AdminPostStatus, type ChannelStatus, DistributionChannelDto, DistributionChannelId, DistributionItemDto, DistributionPostResponse, DistributionPreviewResponse, DistributionProviderId, DistributionVersionDto } from "@blog/shared";
+import { splitXThread, type AdminPostStatus, type ChannelStatus, DistributionChannelDto, DistributionChannelId, DistributionChoiceDto, DistributionItemDto, DistributionPostResponse, DistributionPresetPreview, DistributionPreviewResponse, DistributionProviderId, DistributionVersionDto } from "@blog/shared";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -13,14 +13,17 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { AdminApiError, adminApi } from "@/lib/admin-client";
 import {
-  ERROR_KIND_TEXT, IMAGE_CHOICE_LABEL, LINK_MODE_LABEL, NO_AUTO_POST_NOTICE, TONE_CLASS, UNIT_LABEL,
+  ERROR_KIND_TEXT, IMAGE_CHOICE_LABEL, NO_AUTO_POST_NOTICE, TONE_CLASS, UNIT_LABEL,
   counterDetail, counterView, threadCounterView, isFutureEnough, isHttpsUrl, itemActions, localInputToIso, minScheduleInput, own, statusPill, textForSave, tokenLine,
 } from "@/lib/distribution-ui";
 import { PLAN_STATE_LABEL, canPlanForPost, isWaitingPlan, planPhrase, planStateOf } from "@/lib/distribution-plan";
 import { telegramDotTone } from "@/lib/distribution-telegram";
 import { DelayPlanPicker } from "./delay-plan-picker";
-import { initialVersionId, isVersionDirty, markPrimary, removeVersion, replaceVersion, versionsOf, type VersionSaveState } from "@/lib/distribution-versions";
+import { canAddVersion, initialVersionId, isVersionDirty, markPrimary, removeVersion, replaceVersion, versionsOf, type VersionSaveState } from "@/lib/distribution-versions";
 import { DistributionVersionStrip } from "./distribution-version-strip";
+import { OptionsFields } from "./options-fields";
+import { VariantPicker } from "./variant-picker";
+import { customVersionName, hasUnsavedManualEdits, legacyFromOptions, optionsEqual, optionsFromLegacy, variantBody, type VariantSelection } from "@/lib/distribution-variants";
 import { TrashedPanel } from "./distribution-trashed-panel";
 import { SocialPreview } from "./social-preview";
 import { DistributionTelegramPanel, type DistributionTelegramInfo } from "./distribution-telegram-panel";
@@ -60,7 +63,7 @@ function Checklist({ checks }: { checks: DistributionPreviewResponse["checks"] }
   );
 }
 
-function ChannelPanel({ postId, postStatus, channel, item, initialVersions, onChanged }: { postId: string; postStatus: AdminPostStatus; channel: DistributionChannelDto; item: DistributionItemDto | null; initialVersions: DistributionVersionDto[]; onChanged: () => Promise<void> }) {
+function ChannelPanel({ postId, postStatus, channel, item, initialVersions, initialChoice, onChanged }: { postId: string; postStatus: AdminPostStatus; channel: DistributionChannelDto; item: DistributionItemDto | null; initialVersions: DistributionVersionDto[]; initialChoice: DistributionChoiceDto | null; onChanged: () => Promise<void> }) {
   const provider = channel.id as DistributionProviderId;
   const caps = channel.capabilities;
   const isGithub = provider === "github";
@@ -71,7 +74,7 @@ function ChannelPanel({ postId, postStatus, channel, item, initialVersions, onCh
   const canPlan = !postPublished && canPlanForPost(postStatus) && baseActions.edit && (item === null || item.status === "draft");
   const planState = planStateOf(item);
   const [delay, setDelay] = useState(() => item?.planDelayMinutes ?? 15);
-    const [versions, setVersions] = useState<DistributionVersionDto[]>(() => (isGithub ? [] : versionsOf(initialVersions, provider)));
+  const [versions, setVersions] = useState<DistributionVersionDto[]>(() => (isGithub ? [] : versionsOf(initialVersions, provider)));
   // Dialog asosiy versiyada ochiladi (bo'lsa va qator tahrirlanadigan bo'lsa); aks holda avvalgidek "Standart".
   const [selectedId, setSelectedId] = useState<string | null>(() => (isGithub ? null : initialVersionId(versions, item, actions.edit)));
   const startVersion = versions.find((v) => v.id === selectedId) ?? null;
@@ -88,6 +91,15 @@ function ChannelPanel({ postId, postStatus, channel, item, initialVersions, onCh
   // Zanjirning bir qismi allaqachon platformada: matn va rejim muzlatilgan (qayta urinish qolgan qismlardan davom etadi).
   const threadFrozen = isX && (item?.threadPosted ?? 0) > 0 && item?.status !== "sent";
   const xModeBody = useMemo(() => (isX ? { xThread, xThreadNumbering } : {}), [isX, xThread, xThreadNumbering]);
+  // Variant (preset + sozlamalar): tahrirlagichda aniq tanlangan bo'lsa so'rovlarga FAQAT `presetKey`/`options` ketadi (eski maydonlar emas).
+  const [sel, setSel] = useState<VariantSelection | null>(() => (startVersion?.options ? { presetKey: startVersion.basePreset, options: startVersion.options } : null));
+  const [presets, setPresets] = useState<DistributionPresetPreview[] | null>(null);
+  const [choice, setChoice] = useState<DistributionChoiceDto | null>(initialChoice);
+  const [pendingKey, setPendingKey] = useState<string | null>(null);
+  const adoptedRef = useRef(false);
+  const previewedRef = useRef(false);
+  const optionEditRef = useRef(false);
+  const savedRef = useRef<{ id: string; text: string; options: VariantSelection["options"] | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [when, setWhen] = useState("");
   const [confirmSend, setConfirmSend] = useState(false);
@@ -98,40 +110,83 @@ function ChannelPanel({ postId, postStatus, channel, item, initialVersions, onCh
   const savingRef = useRef(false);
   const selected = versions.find((v) => v.id === selectedId) ?? null;
 
-  const body = useCallback(() => ({ text: isGithub ? undefined : textForSave(text, preview?.defaultText ?? ""), imageChoice, ...(provider === "linkedin" ? { linkMode } : {}), ...xModeBody }), [text, preview?.defaultText, imageChoice, linkMode, provider, isGithub, xModeBody]);
+  const body = useCallback(
+    () => ({ text: isGithub ? undefined : textForSave(text, preview?.defaultText ?? ""), ...(sel ? variantBody(sel) : { imageChoice, ...(provider === "linkedin" ? { linkMode } : {}), ...xModeBody }) }),
+    [text, preview?.defaultText, imageChoice, linkMode, provider, isGithub, xModeBody, sel],
+  );
+
+  /** Variant sozlamalaridan eski holatni (rasm, LinkedIn rejimi, X zanjiri) yangilaydi: ko'rinish va yuborish yo'li bir xil qolsin. */
+  const syncLegacy = useCallback(
+    (o: VariantSelection["options"]) => {
+      const l = legacyFromOptions(provider, o);
+      setImageChoice(l.imageChoice);
+      if (provider === "linkedin") setLinkMode(l.linkMode);
+      if (provider === "x") { setXThread(l.xThread); setXThreadNumbering(l.xThreadNumbering); }
+    },
+    [provider],
+  );
+
+  // Tayyor variantlar: har safar serverda hisoblanadi (saqlanmaydi); panel ochilganda bir marta olinadi.
+  useEffect(() => {
+    if (isGithub || channel.readOnly) return;
+    let live = true;
+    adminApi
+      .distributionPresets(postId, provider)
+      .then((r) => { if (live) { setPresets(r.presets); setChoice(r.choice); } })
+      .catch((e) => { if (live) { setPresets([]); toast.error(errMsg(e, "Tayyor variantlarni yuklab bo'lmadi")); } });
+    return () => { live = false; };
+  }, [postId, provider, isGithub, channel.readOnly]);
 
   // Oldindan ko'rish: tahrirdan keyin biroz kutib (debounce) tekshiruvlar yangilanadi.
   useEffect(() => {
     const mine = ++seq.current;
+    // Sozlama o'zgarishi (slayder) ham, matn terish kabi, biroz kutiladi (debounce).
+    const delay = touched || optionEditRef.current ? 500 : 0;
+    optionEditRef.current = false;
     const t = setTimeout(
       async () => {
         try {
-          const overrides = touched ? { text: textForSave(text, preview?.defaultText ?? ""), imageChoice, ...(provider === "linkedin" ? { linkMode } : {}), ...xModeBody } : { imageChoice, ...(provider === "linkedin" ? { linkMode } : {}), ...xModeBody };
+          // Birinchi ko'rishda eski maydonlar yuborilmaydi: server qator/tanlovdagi variantni o'zi hal qiladi, keyin u tahrirlagichga olinadi.
+          const legacy = sel || (!previewedRef.current && !selectedId) ? {} : { imageChoice, ...(provider === "linkedin" ? { linkMode } : {}), ...xModeBody };
+          const overrides = { ...(touched ? { text: textForSave(text, preview?.defaultText ?? "") } : {}), ...legacy, ...variantBody(sel) };
           const p = await adminApi.distributionPreview(postId, provider, isGithub ? { imageChoice } : overrides);
           if (mine !== seq.current) return;
+          previewedRef.current = true;
           setPreview(p);
           if (!touched) setText(p.text);
+          if (!adoptedRef.current) {
+            adoptedRef.current = true;
+            if (!sel && !selectedId && p.options) { setSel({ presetKey: p.presetKey, options: p.options }); syncLegacy(p.options); }
+          }
         } catch (e) {
           if (mine === seq.current) toast.error(errMsg(e, "Oldindan ko'rib bo'lmadi"));
         }
       },
-      touched ? 500 : 0,
+      delay,
     );
     return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- preview.defaultText atayin kuzatilmaydi (aylanma)
-  }, [postId, provider, text, touched, imageChoice, linkMode, item?.id, item?.status, item?.updatedAt, isGithub, xModeBody]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- preview.defaultText, selectedId, syncLegacy atayin kuzatilmaydi (aylanma)
+  }, [postId, provider, text, touched, imageChoice, linkMode, item?.id, item?.status, item?.updatedAt, isGithub, xModeBody, sel]);
 
   // Tanlangan versiya: tahrirdan 800 ms keyin avtomatik saqlanadi (Telegram versiya tahrirlagichidagidek).
   useEffect(() => {
     if (!selected || !actions.edit) return;
-    const editor = { text, imageChoice, linkMode: provider === "linkedin" ? linkMode : null };
+    const editor = { text, imageChoice, linkMode: provider === "linkedin" ? linkMode : null, options: sel?.options ?? null };
     if (!isVersionDirty(selected, editor)) return;
+    // Server sozlamani boshqacha shaklda qaytarsa ham qayta-qayta saqlanmasin: oxirgi muvaffaqiyatli saqlangan holat eslab qolinadi.
+    const last = savedRef.current;
+    if (last && last.id === selected.id && last.text === text && optionsEqual(last.options, sel?.options ?? null)) return;
     const t = setTimeout(async () => {
       if (savingRef.current) return;
       savingRef.current = true;
       setSaveState("saving");
       try {
-        const updated = await adminApi.distributionVersionUpdate(selected.id, { text: editor.text, imageChoice: editor.imageChoice, ...(provider === "linkedin" ? { linkMode: editor.linkMode } : {}), expectedUpdatedAt: selected.updatedAt });
+        const updated = await adminApi.distributionVersionUpdate(selected.id, {
+          text: editor.text,
+          ...(sel ? { options: sel.options } : { imageChoice: editor.imageChoice, ...(provider === "linkedin" ? { linkMode: editor.linkMode } : {}) }),
+          expectedUpdatedAt: selected.updatedAt,
+        });
+        savedRef.current = { id: selected.id, text: editor.text, options: sel?.options ?? null };
         setVersions((list) => replaceVersion(list, updated));
         setSaveState("saved");
       } catch (e) {
@@ -146,20 +201,49 @@ function ChannelPanel({ postId, postStatus, channel, item, initialVersions, onCh
       }
     }, 800);
     return () => clearTimeout(t);
-  }, [selected, actions.edit, text, imageChoice, linkMode, provider, postId]);
+  }, [selected, actions.edit, text, imageChoice, linkMode, provider, postId, sel]);
 
   function chooseVersion(id: string | null) {
     setSelectedId(id);
     setSaveState("idle");
     setTouched(true);
+    setPendingKey(null);
     const v = versions.find((x) => x.id === id);
     if (v) {
       setText(v.text);
       setImageChoice(v.imageChoice);
       if (provider === "linkedin") setLinkMode(v.linkMode ?? "article");
-    } else if (preview) {
-      setText(preview.defaultText);
+      if (v.options) { setSel({ presetKey: v.basePreset, options: v.options }); syncLegacy(v.options); } else setSel(null);
+    } else {
+      // "Standart": variantsiz eski shablon; matn qaytadan hisoblanadi.
+      setSel(null);
+      setTouched(false);
     }
+  }
+
+  /** Preset: tahrirlagich va ko'rinishga yuklanadi (nomli versiya tanlovi va qo'lda matn o'chadi; hech narsa saqlanmaydi/yuborilmaydi). */
+  function applyPreset(p: DistributionPresetPreview) {
+    setPendingKey(null);
+    setSelectedId(null);
+    setSaveState("idle");
+    setTouched(false);
+    setText(p.text);
+    setSel({ presetKey: p.key, options: p.options });
+    syncLegacy(p.options);
+  }
+
+  function pickPreset(key: string) {
+    const p = presets?.find((x) => x.key === key);
+    if (!p) return;
+    const versionDirty = selected ? isVersionDirty(selected, { text, imageChoice, linkMode: provider === "linkedin" ? linkMode : null, options: sel?.options ?? null }) : false;
+    if (hasUnsavedManualEdits({ text, defaultText: preview?.defaultText ?? "", versionSelected: Boolean(selected), versionDirty })) setPendingKey(key);
+    else applyPreset(p);
+  }
+
+  function onOptionsChange(next: VariantSelection["options"]) {
+    optionEditRef.current = true;
+    setSel({ presetKey: sel?.presetKey ?? preview?.presetKey ?? null, options: next });
+    syncLegacy(next);
   }
 
   async function versionOp<T>(fn: () => Promise<T>, apply: (r: T) => void, fallback: string) {
@@ -170,27 +254,48 @@ function ChannelPanel({ postId, postStatus, channel, item, initialVersions, onCh
     }
   }
 
-  const createVersion = () =>
+  const createVersion = (name?: string) =>
     versionOp(
-      () => adminApi.distributionVersionCreate(postId, provider, { text, imageChoice, ...(provider === "linkedin" ? { linkMode } : {}) }),
-      (created) => { setVersions((l) => [...l, created]); setSelectedId(created.id); setSaveState("idle"); },
+      () =>
+        adminApi.distributionVersionCreate(postId, provider, {
+          ...(name ? { name } : {}),
+          text,
+          ...(sel ? { ...(sel.presetKey ? { presetKey: sel.presetKey } : {}), options: sel.options } : { imageChoice, ...(provider === "linkedin" ? { linkMode } : {}) }),
+        }),
+      (created) => {
+        savedRef.current = { id: created.id, text: created.text, options: sel?.options ?? null };
+        setVersions((l) => [...l, created]);
+        setSelectedId(created.id);
+        setSaveState("idle");
+        setTouched(true);
+      },
       "Versiya yaratib bo'lmadi",
     );
+  const activePreset = !selectedId && sel?.presetKey ? (presets?.find((p) => p.key === sel.presetKey) ?? null) : null;
+  const customize = () => void createVersion(activePreset ? customVersionName(activePreset.label) : undefined);
   const renameVersion = (id: string, name: string) =>
     versionOp(() => adminApi.distributionVersionUpdate(id, { name }), (u) => setVersions((l) => replaceVersion(l, u)), "Nomini o'zgartirib bo'lmadi");
+  // Asosiy tanlov (preset yoki versiya) — yagona manba `distribution_choices`: PUT/DELETE .../choice.
   const primaryVersion = (id: string) =>
-    versionOp(() => adminApi.distributionVersionPrimary(id), (u) => setVersions((l) => markPrimary(l, u.id)), "Asosiy qilib bo'lmadi");
+    versionOp(() => adminApi.distributionChoiceSet(postId, provider, { kind: "version", versionId: id }), (c) => { setChoice(c); setVersions((l) => markPrimary(l, id)); }, "Asosiy qilib bo'lmadi");
+  const choosePreset = (key: string) =>
+    versionOp(() => adminApi.distributionChoiceSet(postId, provider, { kind: "preset", presetKey: key }), (c) => { setChoice(c); setVersions((l) => markPrimary(l, null)); }, "Asosiy qilib bo'lmadi");
   const clearPrimary = () =>
-    versionOp(() => adminApi.distributionPrimaryClear(postId, provider), () => setVersions((l) => markPrimary(l, null)), "Asosiylikni olib tashlab bo'lmadi");
+    versionOp(() => adminApi.distributionChoiceClear(postId, provider), () => { setChoice(null); setVersions((l) => markPrimary(l, null)); }, "Asosiylikni olib tashlab bo'lmadi");
   const deleteVersion = (id: string) =>
     versionOp(
       () => adminApi.distributionVersionDelete(id),
-      () => { setVersions((l) => removeVersion(l, id)); chooseVersion(null); },
+      () => { setVersions((l) => removeVersion(l, id)); setChoice((c) => (c?.kind === "version" && c.versionId === id ? null : c)); chooseVersion(null); },
       "Versiyani o'chirib bo'lmadi",
     );
 
   // Zanjir: web ko'rinishi ham, API yuborishi ham BIR XIL `splitXThread` (packages/shared) dan; chegara har bir tvitga alohida.
   const thread = useMemo(() => (isX && xThread ? splitXThread(text, { numbering: xThreadNumbering }) : null), [isX, xThread, xThreadNumbering, text]);
+  const shownOptions = useMemo(
+    () => sel?.options ?? optionsFromLegacy(provider, preview?.options ?? null, { imageChoice, linkMode, xThread, xThreadNumbering }),
+    [sel, provider, preview?.options, imageChoice, linkMode, xThread, xThreadNumbering],
+  );
+  const presetModified = Boolean(activePreset && sel && (!optionsEqual(activePreset.options, sel.options) || (preview ? text !== preview.defaultText : false)));
   const counter = thread ? threadCounterView(thread) : counterView(provider, text, caps?.textMax ?? null);
   const blocked = !preview || preview.errorCount > 0 || (!isGithub && counter.level === "over");
   // Reja uchun "post chop etilgan" tekshiruvi kutilmagan emas (hali chop etilmagan) — yuborish paytida baribir qayta tekshiriladi.
@@ -285,6 +390,9 @@ function ChannelPanel({ postId, postStatus, channel, item, initialVersions, onCh
         </div>
       ) : (
         <div className="flex flex-col gap-1.5">
+          <VariantPicker presets={presets} choice={choice} activeKey={activePreset?.key ?? null} disabled={!actions.edit || busy} pendingKey={pendingKey} modified={presetModified}
+            onPick={pickPreset} onConfirmPending={() => { const p = presets?.find((x) => x.key === pendingKey); if (p) applyPreset(p); else setPendingKey(null); }} onCancelPending={() => setPendingKey(null)}
+            onChoose={(k) => void choosePreset(k)} onClearChoice={() => void clearPrimary()} onCustom={customize} canCustom={canAddVersion(versions)} />
           <DistributionVersionStrip versions={versions} selectedId={selectedId} disabled={!actions.edit || busy} saveState={saveState}
             onSelect={chooseVersion} onCreate={() => void createVersion()} onRename={(id, name) => void renameVersion(id, name)}
             onSetPrimary={(id) => void primaryVersion(id)} onClearPrimary={() => void clearPrimary()} onDelete={(id) => void deleteVersion(id)} />
@@ -296,51 +404,30 @@ function ChannelPanel({ postId, postStatus, channel, item, initialVersions, onCh
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
             <span>{caps ? counterDetail(caps.textUnit, "remaining" in counter ? counter : { remaining: null }) : ""}</span>
             {preview && text !== preview.defaultText ? (
-              <button type="button" className="underline" disabled={!actions.edit} onClick={() => { setText(preview.defaultText); setTouched(true); }}>Standart matnga qaytarish</button>
-            ) : <span>Standart shablon</span>}
+              <button type="button" className="underline" disabled={!actions.edit} onClick={() => { setText(preview.defaultText); setTouched(true); }}>{sel ? "Variant matniga qaytarish" : "Standart matnga qaytarish"}</button>
+            ) : <span>{sel ? "Variant matni" : "Standart shablon"}</span>}
           </div>
         </div>
       )}
 
-      {/* X zanjiri (thread) */}
-      {isX ? (
-        <div className="flex flex-col gap-2 rounded-lg border border-border p-3" data-testid="dist-x-thread">
-          <label className="flex items-start gap-2 text-sm">
-            <input type="checkbox" className="mt-0.5" checked={xThread} disabled={!actions.edit || busy || threadFrozen} onChange={(e) => setXThread(e.target.checked)} data-testid="dist-x-thread-toggle" />
-            <span>
-              <span className="font-medium">Zanjir (thread)</span>
-              <span className="block text-xs text-muted-foreground">Matn ketma-ket javob tvitlariga bo&apos;linadi: «---» satri — yangi tvit; 280 dan uzun qism o&apos;zi bo&apos;linadi (ko&apos;pi bilan {thread?.maxParts ?? 15} ta). O&apos;chiq bo&apos;lsa — bitta tvit.</span>
-            </span>
-          </label>
-          {xThread ? (
-            <label className="flex items-start gap-2 text-sm">
-              <input type="checkbox" className="mt-0.5" checked={xThreadNumbering} disabled={!actions.edit || busy || threadFrozen} onChange={(e) => setXThreadNumbering(e.target.checked)} data-testid="dist-x-thread-numbering" />
-              <span>Raqamlash (« 1/n » har bir tvit oxiriga; hisobga olinadi)</span>
-            </label>
-          ) : null}
+      {/* Sozlamalar (Matn / Havola / Hashtag / Rasm / X zanjiri) */}
+      {!isGithub ? (
+        <>
+          <OptionsFields provider={provider} options={shownOptions} imageSupported={Boolean(caps?.image)} disabled={!actions.edit || busy} threadFrozen={threadFrozen} threadMaxParts={thread?.maxParts ?? 15} onChange={onOptionsChange} />
           {threadFrozen ? <p className="text-xs text-amber-700 dark:text-amber-300" data-testid="dist-x-thread-frozen">Zanjirning {item?.threadPosted} ta tvitu allaqachon platformada — matn va rejim o&apos;zgarmaydi, qayta urinish qolgan qismdan davom etadi.</p> : null}
-        </div>
-      ) : null}
-
-      {/* Rasm va rejim */}
-      {caps?.image ? (
-        <div className="flex flex-col gap-3">
-          <div className="flex flex-col gap-2">
-            <Label className="text-xs">Rasm</Label>
-            <select className={selectClass} value={imageChoice} disabled={!actions.edit || busy} onChange={(e) => setImageChoice(e.target.value as typeof imageChoice)} aria-label="Rasm tanlovi">
-              {(Object.keys(IMAGE_CHOICE_LABEL) as Array<keyof typeof IMAGE_CHOICE_LABEL>).map((k) => <option key={k} value={k}>{IMAGE_CHOICE_LABEL[k]}</option>)}
-            </select>
-            {preview?.image.width ? <p className="text-xs text-muted-foreground">{preview.image.source === "og" ? "Sayt OG rasmi" : "Muqova"} · {preview.image.width}×{preview.image.height}</p> : null}
-            {preview?.image.error ? <p className="text-xs text-amber-700 dark:text-amber-300">{preview.image.error}</p> : preview && !preview.image.previewUrl ? <p className="text-xs text-muted-foreground">Rasmsiz</p> : null}
-            {provider === "linkedin" ? (
-              <>
-                <Label className="text-xs">LinkedIn post turi</Label>
-                <select className={selectClass} value={linkMode} disabled={!actions.edit || busy} onChange={(e) => setLinkMode(e.target.value as typeof linkMode)} aria-label="Havola rejimi">
-                  {(Object.keys(LINK_MODE_LABEL) as Array<keyof typeof LINK_MODE_LABEL>).map((k) => <option key={k} value={k}>{LINK_MODE_LABEL[k]}</option>)}
-                </select>
-              </>
-            ) : null}
-          </div>
+          {caps?.image ? (
+            <div className="flex flex-col gap-1">
+              {preview?.image.width ? <p className="text-xs text-muted-foreground">{preview.image.source === "og" ? "Sayt OG rasmi" : "Muqova"} · {preview.image.width}×{preview.image.height}</p> : null}
+              {preview?.image.error ? <p className="text-xs text-amber-700 dark:text-amber-300">{preview.image.error}</p> : preview && !preview.image.previewUrl ? <p className="text-xs text-muted-foreground">Rasmsiz</p> : null}
+            </div>
+          ) : null}
+        </>
+      ) : caps?.image ? (
+        <div className="flex flex-col gap-2">
+          <Label className="text-xs">Rasm</Label>
+          <select className={selectClass} value={imageChoice} disabled={!actions.edit || busy} onChange={(e) => setImageChoice(e.target.value as typeof imageChoice)} aria-label="Rasm tanlovi">
+            {(Object.keys(IMAGE_CHOICE_LABEL) as Array<keyof typeof IMAGE_CHOICE_LABEL>).map((k) => <option key={k} value={k}>{IMAGE_CHOICE_LABEL[k]}</option>)}
+          </select>
         </div>
       ) : null}
 
@@ -519,7 +606,7 @@ export function DistributionDialog({ postId, open, onOpenChange, postStatus = "p
             </div>
             {channel?.readOnly && channel.id === "telegram" && telegram ? (
               <DistributionTelegramPanel postId={postId} postStatus={postStatus} info={telegramInfo ?? telegram} />
-            ) : channel ? <ChannelPanel key={`${channel.id}-${itemFor(channel.id)?.id ?? "new"}-${itemFor(channel.id)?.status ?? ""}-${postStatus}`} postId={postId} postStatus={postStatus} channel={channel} item={itemFor(channel.id)} initialVersions={data.versions ?? []} onChanged={load} /> : null}
+            ) : channel ? <ChannelPanel key={`${channel.id}-${itemFor(channel.id)?.id ?? "new"}-${itemFor(channel.id)?.status ?? ""}-${postStatus}`} postId={postId} postStatus={postStatus} channel={channel} item={itemFor(channel.id)} initialVersions={data.versions ?? []} initialChoice={(data.choices ?? []).find((c) => c.provider === channel.id) ?? null} onChanged={load} /> : null}
           </>
         )}
       </DialogContent>

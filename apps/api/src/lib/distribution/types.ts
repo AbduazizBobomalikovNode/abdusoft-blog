@@ -162,6 +162,8 @@ export interface PublishInput {
   image?: ImageInput;
   imageUrl?: string;
   linkMode?: "article" | "text";
+  /** Threads: matnli postda `link_attachment` yuborilsinmi (standart: ha). Variantlarda `link.placement` != `attachment` bo'lsa false. */
+  linkAttachment?: boolean;
   /** GitHub: README ro'yxati uchun oxirgi postlar (yangisi birinchi). GitHub uchun MAJBURIY (bo'sh bo'lmagan), boshqalar e'tiborsiz qoldiradi. */
   latestPosts?: readonly DistributionPost[];
   /**

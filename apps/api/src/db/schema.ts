@@ -4,6 +4,7 @@ import {
   bigint,
   bigserial,
   boolean,
+  check,
   date,
   index,
   integer,
@@ -17,6 +18,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { DistributionOptions } from "@blog/shared";
 import { user } from "./auth-schema.js";
 
 export const postStatusEnum = pgEnum("post_status", [
@@ -618,6 +620,10 @@ export const distributions = pgTable(
     partial: jsonb("partial").$type<Record<string, string>>(),
     /** Yuborish/rejalashtirishda tanlangan nomli versiya (`distribution_versions`); versiya o'chirilsa `null`. Matn baribir `rendered_text`da. */
     versionId: uuid("version_id").references((): AnyPgColumn => distributionVersions.id, { onDelete: "set null" }),
+    /** Variant sozlamalari (`DistributionOptionsSchema`); `null` — eski qator: hozirgi xatti-harakat (standart shablon). */
+    options: jsonb("options").$type<DistributionOptions>(),
+    /** Qaysi presetdan boshlangani (`DISTRIBUTION_PRESETS` kaliti); faqat ma'lumot — amalda `options` ishlatiladi. */
+    presetKey: text("preset_key"),
     /**
      * "Saytga chiqqach N daqiqadan keyin" rejasi (0..10080): post chop etilganda `chop etilgan vaqt + N daqiqa`ga aylanadi (`scheduled_at`).
      * `null` — reja yo'q. Reja qatorning o'zida saqlanadi (faol qator + `version_id`/matn/rasm tanlovi); holatlar enum'i o'zgarmagan.
@@ -665,7 +671,12 @@ export const distributionVersions = pgTable(
     imageChoice: text("image_choice").notNull().default("auto"),
     /** Faqat LinkedIn: `article` | `text`. */
     linkMode: text("link_mode"),
+    /** ESKI: kod endi o'qimaydi va yozmaydi (yagona manba — `distribution_choices`); ustun keyingi tozalash migratsiyasida olib tashlanadi. */
     isPrimary: boolean("is_primary").notNull().default(false),
+    /** Variant sozlamalari; `null` — eski versiya (faqat matn/rasm/rejim). */
+    options: jsonb("options").$type<DistributionOptions>(),
+    /** Qaysi presetdan nusxa olingan (`custom qilish`). */
+    basePreset: text("base_preset"),
     createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
     /** `web` | `mcp`. */
     createdVia: text("created_via").notNull().default("web"),
@@ -675,6 +686,36 @@ export const distributionVersions = pgTable(
   (table) => [
     index("distribution_versions_post_provider_idx").on(table.postId, table.provider),
     uniqueIndex("distribution_versions_primary_idx").on(table.postId, table.provider).where(sql`${table.isPrimary}`),
+  ],
+);
+
+/**
+ * Post + kanal uchun "asosiy" tanlov: preset (hisoblanadigan variant) yoki nomli versiya. Telegram `posts.channel_choice`ning ijtimoiy
+ * kanallardagi ekvivalenti va `distribution_versions.is_primary` o'rnini bosuvchi YAGONA manba.
+ * Versiya o'chirilsa tanlov ham o'chadi (ON DELETE CASCADE): "versiya tanlovi, lekin versiya yo'q" holati bo'lmaydi — xavfsizroq,
+ * chunki osilib qolgan tanlov jimgina boshqa matn yuborishi mumkin edi (eski xatti-harakat bilan bir xil: asosiy o'chirilsa asosiy yo'q).
+ */
+export const distributionChoices = pgTable(
+  "distribution_choices",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    postId: uuid("post_id")
+      .notNull()
+      .references(() => posts.id, { onDelete: "cascade" }),
+    provider: text("provider").notNull(),
+    /** `preset` | `version`. */
+    kind: text("kind").notNull(),
+    presetKey: text("preset_key"),
+    versionId: uuid("version_id").references(() => distributionVersions.id, { onDelete: "cascade" }),
+    setBy: text("set_by").references(() => user.id, { onDelete: "set null" }),
+    setAt: timestamp("set_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("distribution_choices_post_provider_idx").on(table.postId, table.provider),
+    check(
+      "distribution_choices_kind_chk",
+      sql`(${table.kind} = 'preset' and ${table.presetKey} is not null and ${table.versionId} is null) or (${table.kind} = 'version' and ${table.versionId} is not null and ${table.presetKey} is null)`,
+    ),
   ],
 );
 

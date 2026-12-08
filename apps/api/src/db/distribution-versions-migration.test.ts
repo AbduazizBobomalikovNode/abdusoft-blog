@@ -15,10 +15,11 @@ describe("migration 0021 data step", () => {
   it("turns only non-terminal custom-text distributions into a primary '1-versiya'", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mig0020-"));
     fs.cpSync(drizzleDir, tmp, { recursive: true });
-    fs.rmSync(path.join(tmp, "0021_distribution_versions.sql"));
     const journalPath = path.join(tmp, "meta/_journal.json");
     const journal = JSON.parse(fs.readFileSync(journalPath, "utf8")) as { entries: Array<{ tag: string }> };
-    journal.entries = journal.entries.filter((e) => e.tag !== "0021_distribution_versions");
+    // 0021 va undan KEYINGI migratsiyalar (ular 0021 jadvallariga tayanadi) olib tashlanadi: sxema 0020 holatida qoladi.
+    for (const e of journal.entries.filter((x) => x.tag >= "0021")) fs.rmSync(path.join(tmp, `${e.tag}.sql`));
+    journal.entries = journal.entries.filter((e) => e.tag < "0021");
     fs.writeFileSync(journalPath, JSON.stringify(journal));
 
     const client = new PGlite();
