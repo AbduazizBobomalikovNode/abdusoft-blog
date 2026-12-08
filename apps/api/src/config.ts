@@ -156,6 +156,8 @@ const EnvSchema = z.object({
     .transform((v) => v === "true" || v === "1"),
   // Rasm yuklash vositasi: dekodlangan rasmning eng katta hajmi (bayt). Base64 tufayli so'rov ~4/3 marta kattaroq bo'ladi.
   MCP_MEDIA_MAX_BYTES: intEnv(3 * 1024 * 1024, 1024),
+  // Egasi o'zi yuklaydigan asosiy video (MP4) hajmi chegarasi, bayt (standart 300 MB). Faqat R2 sozlanganda ishlaydi.
+  MAIN_VIDEO_MAX_BYTES: intEnv(314_572_800, 1024),
   // Har bir ulanish (klient) uchun yozuv chegaralari. 0 — chegarasiz. Hisob jurnaldan olinadi (qayta ishga tushganda yo'qolmaydi).
   MCP_WRITE_LIMIT_CREATES_PER_HOUR: intEnv(20, 0),
   MCP_WRITE_LIMIT_EDITS_PER_HOUR: intEnv(200, 0),

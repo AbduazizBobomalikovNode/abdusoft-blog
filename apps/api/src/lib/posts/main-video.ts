@@ -25,6 +25,7 @@ export async function resolveMainVideo(jobId: string, postId: string): Promise<S
 
   return ok({
     jobId,
+    source: "render",
     url: mp4.url,
     posterUrl: still?.url ?? null,
     width: mp4.width,
@@ -42,11 +43,12 @@ export function parseStoredMainVideo(value: unknown): PostMainVideo | null {
   return parsed.data;
 }
 
-/** Ommaviy javob: `jobId` ichki — tashqariga chiqmaydi. */
+/** Ommaviy javob: `jobId` va `key` ichki — tashqariga chiqmaydi. */
 export function publicMainVideo(value: unknown): PostMainVideo | null {
   const video = parseStoredMainVideo(value);
   if (!video) return null;
   const copy = { ...video };
   delete copy.jobId;
+  delete copy.key;
   return copy;
 }

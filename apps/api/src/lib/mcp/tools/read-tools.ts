@@ -188,7 +188,7 @@ export const getPost = defineTool({
   title: "Get a post",
   description:
     U + "Read one post in full: metadata, settings, tags, review state, Telegram channel status and its content. The 'channel' block shows the saved Telegram plan (it survives unpublish and is recalculated when the post goes live again), the queued send time, and 'lastError' ({message, at}) - the last FAILED channel send attempt, cleared by a successful send. " +
-    "'updatedBy' and 'updatedVia' (web panel, telegram, scheduler, assistant...) say who/what changed it last. " +
+    "'updatedBy' and 'updatedVia' (web panel, telegram, scheduler, assistant...) say who/what changed it last. 'mainVideo' (when set) is the video shown in place of the cover: source 'render' (a finished video job) or 'upload' (the owner's own MP4), plus its size and length. " +
     (config.MCP_WRITE_TOOLS_ENABLED
       ? "'updatedAt' is the concurrency token that every edit tool requires (expected_updated_at) - pass it back unchanged. " +
         "Content comes as Markdown ('content', include='markdown') by default; use include to choose plain text, the exact Tiptap JSON ('document') or both."

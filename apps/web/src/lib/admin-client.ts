@@ -57,6 +57,9 @@ import type {
   TagWithCount,
   TelegramStatus,
   UpdatePostBody,
+  MainVideoUploadCompleteBody,
+  MainVideoUploadCompleteResponse,
+  MainVideoUploadStartResponse,
   UpdatePostResponse,
   UpdateSiteSettingsBody,
   UpdateTagBody,
@@ -254,6 +257,14 @@ export const adminApi = {
 
   updatePost: (id: string, body: UpdatePostBody) =>
     adminJson<UpdatePostResponse>(`/admin/posts/${id}`, { method: "PATCH", ...jsonBody(body) }),
+
+  /** Egasi o'z MP4 videosini yuklashni boshlaydi: R2'ga `PUT` uchun imzolangan URL va token. */
+  startMainVideoUpload: (id: string, size: number) =>
+    adminJson<MainVideoUploadStartResponse>(`/admin/posts/${id}/main-video/upload`, { method: "POST", ...jsonBody({ size }) }),
+
+  /** Yuklangan videoni tekshiradi va postning asosiy videosi qiladi (`expectedUpdatedAt` majburiy). */
+  completeMainVideoUpload: (id: string, body: MainVideoUploadCompleteBody) =>
+    adminJson<MainVideoUploadCompleteResponse>(`/admin/posts/${id}/main-video/upload/complete`, { method: "POST", ...jsonBody(body) }),
 
   publishPost: (id: string, opts?: { sendToChannel?: boolean } & ConcurrencyArg) =>
     adminJson<LifecycleSummary>(

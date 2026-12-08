@@ -60,6 +60,10 @@ export type AdjacentPost = z.infer<typeof AdjacentPostSchema>;
 /** Postning asosiy videosi (tayyor render ishining surati). `jobId` faqat admin/MCP javobida; ommaviy javobda bo'lmasligi mumkin. */
 export const PostMainVideoSchema = z.object({
   jobId: z.string().optional(),
+  /** `render` — video xizmati ishi, `upload` — egasi o'zi yuklagan MP4. Eski qiymatlarda yo'q (= render). */
+  source: z.enum(["render", "upload"]).optional(),
+  /** Saqlash qatlamidagi kalit (faqat `upload`); admin/MCP javobida bor, ommaviy javobda yo'q. */
+  key: z.string().optional(),
   url: z.string(),
   posterUrl: z.string().nullable().default(null),
   width: z.number().int().positive(),
@@ -494,6 +498,33 @@ export type ResolvedChannelChoice = z.infer<typeof ResolvedChannelChoiceSchema>;
 export const ExpectedUpdatedAtSchema = z
   .string()
   .refine((value) => !Number.isNaN(Date.parse(value)), { message: "Noto'g'ri sana" });
+
+/** Egasi o'z MP4 videosini yuklashni boshlash: `POST /admin/posts/:id/main-video/upload`. */
+export const MainVideoUploadStartBodySchema = z.object({ size: z.number().int().positive() });
+export type MainVideoUploadStartBody = z.infer<typeof MainVideoUploadStartBodySchema>;
+
+export const MainVideoUploadStartResponseSchema = z.object({
+  putUrl: z.string(),
+  headers: z.record(z.string(), z.string()),
+  uploadToken: z.string(),
+  expiresAt: z.string(),
+  maxBytes: z.number(),
+});
+export type MainVideoUploadStartResponse = z.infer<typeof MainVideoUploadStartResponseSchema>;
+
+/** Yuklashni yakunlash: `POST /admin/posts/:id/main-video/upload/complete` (token + oxirgi o'qilgan `updatedAt`). */
+export const MainVideoUploadCompleteBodySchema = z.object({
+  uploadToken: z.string().min(1).max(2048),
+  expectedUpdatedAt: ExpectedUpdatedAtSchema,
+});
+export type MainVideoUploadCompleteBody = z.infer<typeof MainVideoUploadCompleteBodySchema>;
+
+export interface MainVideoUploadCompleteResponse {
+  updatedAt: string;
+  mainVideo: PostMainVideo;
+  warnings: string[];
+  alreadyApplied: boolean;
+}
 
 /** Faqat `expectedUpdatedAt` qabul qiladigan holat o'tishlari (unpublish, archive, submit, trash, restore, ...) tanasi. */
 export const ExpectedUpdatedAtBodySchema = z.object({

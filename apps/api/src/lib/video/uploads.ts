@@ -5,6 +5,7 @@ import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { config } from "../../config.js";
+import { verifyMp4StructureWith } from "../media/mp4-probe.js";
 import { dataDir } from "./paths.js";
 
 /**
@@ -171,34 +172,11 @@ export async function verifyMp4Structure(file: string): Promise<boolean> {
   const fh = await open(file, "r");
   try {
     const length = (await fh.stat()).size;
-    const header = Buffer.alloc(16);
-    let offset = 0;
-    let first = true;
-    let moov = false;
-    let mdat = false;
-    for (let boxes = 0; boxes < 10_000 && offset < length; boxes++) {
-      const { bytesRead } = await fh.read(header, 0, 16, offset);
-      if (bytesRead < 8) return false;
-      let size = header.readUInt32BE(0);
-      let headerLen = 8;
-      const type = header.subarray(4, 8).toString("latin1");
-      if (size === 1) {
-        if (bytesRead < 16) return false;
-        const big = header.readBigUInt64BE(8);
-        if (big > BigInt(Number.MAX_SAFE_INTEGER)) return false;
-        size = Number(big);
-        headerLen = 16;
-      } else if (size === 0) {
-        size = length - offset;
-      }
-      if (size < headerLen || offset + size > length) return false;
-      if (first && type !== "ftyp") return false;
-      first = false;
-      if (type === "moov") moov = true;
-      if (type === "mdat") mdat = true;
-      offset += size;
-    }
-    return !first && offset === length && moov && mdat;
+    return await verifyMp4StructureWith(async (offset, len) => {
+      const buf = Buffer.alloc(len);
+      const { bytesRead } = await fh.read(buf, 0, len, offset);
+      return buf.subarray(0, bytesRead);
+    }, length);
   } finally {
     await fh.close();
   }

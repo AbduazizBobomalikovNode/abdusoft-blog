@@ -5,6 +5,7 @@ import {
   RESERVED_SLUGS,
   STAFF_EDITABLE_POST_FIELDS,
   slugify,
+  type PostMainVideo,
   type PostSettings,
   type UpdatePostBody,
 } from "@blog/shared";
@@ -219,6 +220,8 @@ export interface UpdateInternalOptions {
    * takroriy so'rovlar eski revision'larni saqlash chegarasidan siqib chiqarmasin.
    */
   overwriteSnapshot?: boolean;
+  /** Faqat ichki: egasi yuklagan videoning TAYYOR qiymati (`main-video-upload.ts`); HTTP tanasidan KELMAYDI. `mainVideoJobId` bilan birga berilmaydi. */
+  mainVideo?: PostMainVideo;
   /** Berilsa, `post.update` o'rniga shu jurnal yozuvi (birlashtirilmasdan) yoziladi. */
   audit?: { action: string; summary: string; meta?: Record<string, unknown> };
 }
@@ -266,6 +269,7 @@ export async function updatePost(
       update.mainVideo = video.data;
     }
   }
+  if (internal.mainVideo !== undefined) update.mainVideo = internal.mainVideo;
   if (data.pinned !== undefined) update.pinned = data.pinned;
   if (data.scheduledAt !== undefined) {
     update.scheduledAt = data.scheduledAt ? new Date(data.scheduledAt) : null;

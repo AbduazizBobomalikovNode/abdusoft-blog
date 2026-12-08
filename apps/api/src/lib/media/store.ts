@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { copyFile, mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, open, readdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { S3Client } from "@aws-sdk/client-s3";
@@ -322,5 +322,120 @@ export async function readStoredFile(key: string): Promise<Buffer | null> {
     return await readFile(path.join(uploadsDir, key));
   } catch {
     return null;
+  }
+}
+
+// --------------------------------------------------------------------------- egasining o'z MP4 videosi (brauzer/curl to'g'ridan-to'g'ri R2'ga yuklaydi)
+
+/** Egasi yuklagan videolar uchun kalit prefiksi. HECH QACHON `video/` ostida emas: `sweepRunnerOrphans` u yerdagi noma'lum obyektlarni soatda bir o'chiradi. */
+export const UPLOAD_VIDEO_PREFIX = "upload-video/";
+
+/** Yangi yuklash kaliti: `upload-video/YYYY/MM/<nanoid>.mp4`. */
+export function newUploadVideoKey(): string {
+  return buildKey("mp4", UPLOAD_VIDEO_PREFIX);
+}
+
+/** Shu kalitning ommaviy URL'i — rasmlardagi kabi (R2 ochiq bazasi yoki mahalliy `/uploads/`). */
+export async function publicUrlForKey(key: string): Promise<string> {
+  const { r2 } = await getSettings();
+  return r2.enabled ? `${r2.publicUrl}/${key}` : `${config.API_ORIGIN}/uploads/${key}`;
+}
+
+/** R2 sozlanganmi (to'g'ridan-to'g'ri yuklash faqat R2'da ishlaydi). */
+export async function isR2Enabled(): Promise<boolean> {
+  return (await getSettings()).r2.enabled;
+}
+
+/**
+ * Faqat imzolash uchun alohida mijoz: SDK standarti (`WHEN_SUPPORTED`) URL'ga bo'sh tananing `x-amz-checksum-crc32` qiymatini qo'shib qo'yadi va R2 haqiqiy yuklashni `BadDigest` bilan rad etadi.
+ * `WHEN_REQUIRED` bilan URL'da checksum parametrlari bo'lmaydi.
+ */
+let cachedPresignClient: { client: S3Client; key: string } | null = null;
+async function getPresignClient(r2: MergedSettings["r2"]): Promise<S3Client> {
+  const key = `${r2.accountId}:${r2.accessKeyId}:${r2.secretAccessKey}`;
+  if (cachedPresignClient && cachedPresignClient.key === key) return cachedPresignClient.client;
+  const { S3Client } = await import("@aws-sdk/client-s3");
+  const client = new S3Client({
+    region: "auto",
+    endpoint: `https://${r2.accountId}.r2.cloudflarestorage.com`,
+    credentials: { accessKeyId: r2.accessKeyId, secretAccessKey: r2.secretAccessKey },
+    requestChecksumCalculation: "WHEN_REQUIRED",
+    responseChecksumValidation: "WHEN_REQUIRED",
+  });
+  cachedPresignClient = { client, key };
+  return client;
+}
+
+export const PRESIGN_EXPIRES_SECONDS = 30 * 60;
+
+/**
+ * R2'ga `PUT` uchun imzolangan URL: `Content-Type: video/mp4` va aniq `Content-Length` imzoga kiradi (boshqa tur/hajm bilan yuborilsa R2 rad etadi).
+ * Faqat R2; sozlanmagan bo'lsa `null`.
+ */
+export async function presignPut(input: { key: string; size: number; contentType?: string; expiresInSeconds?: number }): Promise<{ url: string; headers: Record<string, string>; expiresAt: Date } | null> {
+  const { r2 } = await getSettings();
+  if (!r2.enabled) return null;
+  const contentType = input.contentType ?? "video/mp4";
+  const expiresIn = input.expiresInSeconds ?? PRESIGN_EXPIRES_SECONDS;
+  const { PutObjectCommand } = await import("@aws-sdk/client-s3");
+  const { getSignedUrl } = await import("@aws-sdk/s3-request-presigner");
+  const client = await getPresignClient(r2);
+  const url = await getSignedUrl(client, new PutObjectCommand({ Bucket: r2.bucket, Key: input.key, ContentType: contentType, ContentLength: input.size }), {
+    expiresIn,
+    signableHeaders: new Set(["content-type", "content-length"]),
+  });
+  return { url, headers: { "Content-Type": contentType }, expiresAt: new Date(Date.now() + expiresIn * 1000) };
+}
+
+/** Obyektni yangi kalitga nusxalaydi (R2 `CopyObject` yoki mahalliy fayl); manba o'z joyida qoladi. */
+export async function copyStored(srcKey: string, destKey: string): Promise<void> {
+  const { r2 } = await getSettings();
+  if (r2.enabled) {
+    const { CopyObjectCommand } = await import("@aws-sdk/client-s3");
+    const client = await getS3Client(r2);
+    await client.send(new CopyObjectCommand({ Bucket: r2.bucket, Key: destKey, CopySource: `${r2.bucket}/${srcKey.split("/").map(encodeURIComponent).join("/")}` }));
+    return;
+  }
+  const dest = path.join(uploadsDir, destKey);
+  await mkdir(path.dirname(dest), { recursive: true });
+  await copyFile(path.join(uploadsDir, srcKey), dest);
+}
+
+/** Obyektning hajmi va turi (R2 `HeadObject` yoki mahalliy fayl); yo'q bo'lsa `null`. */
+export async function headStored(key: string): Promise<{ size: number; contentType: string | null } | null> {
+  const { r2 } = await getSettings();
+  try {
+    if (r2.enabled) {
+      const { HeadObjectCommand } = await import("@aws-sdk/client-s3");
+      const client = await getS3Client(r2);
+      const res = await client.send(new HeadObjectCommand({ Bucket: r2.bucket, Key: key }));
+      return { size: res.ContentLength ?? 0, contentType: res.ContentType ?? null };
+    }
+    const s = await stat(path.join(uploadsDir, key));
+    return { size: s.size, contentType: null };
+  } catch {
+    return null;
+  }
+}
+
+/** Obyektning `[offset, offset+length)` oralig'ini o'qiydi (R2 `Range` yoki mahalliy fayl); fayl oxirida qisqa bo'lishi mumkin. Xato bo'lsa tashlaydi. */
+export async function readStoredRange(key: string, offset: number, length: number): Promise<Buffer> {
+  if (length <= 0) return Buffer.alloc(0);
+  const { r2 } = await getSettings();
+  if (r2.enabled) {
+    const { GetObjectCommand } = await import("@aws-sdk/client-s3");
+    const client = await getS3Client(r2);
+    const res = await client.send(new GetObjectCommand({ Bucket: r2.bucket, Key: key, Range: `bytes=${offset}-${offset + length - 1}` }));
+    const bytes = await res.Body?.transformToByteArray();
+    if (bytes && bytes.length > length) throw new Error(`R2 so'ralganidan ko'p bayt qaytardi (${bytes.length} > ${length})`);
+    return bytes ? Buffer.from(bytes) : Buffer.alloc(0);
+  }
+  const fh = await open(path.join(uploadsDir, key), "r");
+  try {
+    const buf = Buffer.alloc(length);
+    const { bytesRead } = await fh.read(buf, 0, length, offset);
+    return buf.subarray(0, bytesRead);
+  } finally {
+    await fh.close();
   }
 }

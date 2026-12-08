@@ -9,6 +9,8 @@ import {
   CreateChannelVersionBodySchema,
   CreatePostBodySchema,
   ExpectedUpdatedAtSchema,
+  MainVideoUploadCompleteBodySchema,
+  MainVideoUploadStartBodySchema,
   PublishPostBodySchema,
   RequestChangesBodySchema,
   SchedulePostBodySchema,
@@ -64,6 +66,7 @@ import { previewChannelPost, queueChannelSend, sendToChannelAudited } from "../t
 import { getChannelStatus } from "../lib/posts/channel-status.js";
 import { listChannelVersions } from "../telegram/channel-version-service.js";
 import { getTelegramRefForPost, refreshTelegraphMirror } from "../telegram/publish.js";
+import { completeMainVideoUpload, startMainVideoUpload } from "../lib/posts/main-video-upload.js";
 import { errorResponse } from "./service-response.js";
 
 const DEFAULT_LIMIT = 20;
@@ -524,6 +527,29 @@ export const adminPostsRoute = new Hono()
       return c.json({ error: "Noto'g'ri so'rov tanasi" }, 400);
     }
     const result = await restoreRevision(actorOf(c), id, rid, { ...expected, restoreSlug });
+    if (!result.ok) return errorResponse(c, result.error);
+    return c.json(result.data);
+  })
+  // Egasi o'z MP4 videosi (faqat admin; staff 403): R2'ga to'g'ridan-to'g'ri yuklash uchun imzolangan URL va yakunlash.
+  .post("/:id/main-video/upload", async (c) => {
+    const denied = forbidUnlessAdmin(c);
+    if (denied) return denied;
+    const id = c.req.param("id");
+    if (!UUID_RE.test(id)) return c.json({ error: "Topilmadi" }, 404);
+    const parsed = MainVideoUploadStartBodySchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "Noto'g'ri so'rov tanasi", issues: parsed.error.issues }, 400);
+    const result = await startMainVideoUpload(actorOf(c), id, parsed.data.size);
+    if (!result.ok) return errorResponse(c, result.error);
+    return c.json(result.data);
+  })
+  .post("/:id/main-video/upload/complete", async (c) => {
+    const denied = forbidUnlessAdmin(c);
+    if (denied) return denied;
+    const id = c.req.param("id");
+    if (!UUID_RE.test(id)) return c.json({ error: "Topilmadi" }, 404);
+    const parsed = MainVideoUploadCompleteBodySchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "Noto'g'ri so'rov tanasi", issues: parsed.error.issues }, 400);
+    const result = await completeMainVideoUpload(actorOf(c), id, parsed.data);
     if (!result.ok) return errorResponse(c, result.error);
     return c.json(result.data);
   })

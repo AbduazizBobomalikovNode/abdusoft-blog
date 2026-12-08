@@ -46,9 +46,9 @@ describe("VIDEO_ENABLED off - no surface", () => {
   it("starts no scheduler work and never loads the video modules", async () => {
     const { startScheduler } = await import("../scheduler.js");
     const jobs = startScheduler();
-    expect(jobs).toHaveLength(4); // publish, cleanup, digest + MCP cleanup: nothing for video
+    expect(jobs).toHaveLength(5); // publish, cleanup, digest, uploaded-video sweep + MCP cleanup: nothing for video
     for (const j of jobs) j.stop();
-    expect(MAIN_ROUTE_TABLE.some((r) => r.includes("video"))).toBe(false);
+    expect(MAIN_ROUTE_TABLE.some((r) => /\/video(\/|$)/.test(r))).toBe(false); // (/main-video/upload is the owner's own MP4, not the render service)
   });
 
   it("the API never imports the renderer: no static import of Remotion or the motion package outside the lazy loader", () => {

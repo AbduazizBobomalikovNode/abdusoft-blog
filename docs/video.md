@@ -69,6 +69,41 @@ Tayyor `render` ishini postning **asosiy videosi** qilish mumkin: panelda *Video
 - **Orqaga qaytarish:** avval kodni eski versiyaga qaytaring (eski kod ustunni bilmaydi va unga tegmaydi), so'ng istasangiz `ALTER TABLE "posts" DROP COLUMN "main_video";`.
 - **Media manzili va CSP:** repozitoriyda web uchun umumiy `Content-Security-Policy`/`media-src` yo'q (faqat `/login` va `/consent`da `frame-ancestors 'none'`), shuning uchun `r2.dev`/R2 domenidagi video bloklanmaydi. Mahalliy rejimda API `/uploads/*` ni `Cross-Origin-Resource-Policy: cross-origin` bilan beradi (video web origin'idan yuklanadi). Reverse proxy yoki Cloudflare'da o'zingiz CSP qo'ysangiz, `media-src` ga media manzilini qo'shing.
 
+## Postning O'Z videosi (MP4 yuklash)
+
+Render ishidan tashqari, egasi (faqat **admin**; xodim 403) o'zining tayyor MP4 faylini postning asosiy videosi qila oladi. U ham post sahifasida muqova **o'rnida** ko'rsatiladi (xuddi shu `<video controls>`, poster — `posterUrl ?? muqova`). Video xizmati (`VIDEO_ENABLED`) va GitHub runner kerak EMAS; **R2 saqlash sozlangan bo'lishi shart** (mahalliy diskda `409 r2_required`).
+
+**Oqim (fayl API orqali o'tmaydi):**
+
+1. `POST /admin/posts/:id/main-video/upload` `{ "size": <bayt> }` -> `{ putUrl, headers, uploadToken, expiresAt, maxBytes }`. `putUrl` — R2'ga 30 daqiqalik imzolangan `PUT`; imzoga `Content-Type: video/mp4` va aniq `Content-Length` kiradi. Kalit: `upload-video/YYYY/MM/<nanoid>.mp4` (`video/` ostida EMAS: `sweepRunnerOrphans` u yerdagi noma'lum obyektlarni soatda bir o'chiradi). Soatiga 30 ta boshlash (foydalanuvchi uchun).
+2. Fayl `putUrl`ga `PUT` qilinadi: brauzerda XHR (progress bilan), konnektor/agentda `curl -T file.mp4 -H "Content-Type: video/mp4" "<putUrl>"`.
+3. `POST /admin/posts/:id/main-video/upload/complete` `{ uploadToken, expectedUpdatedAt }`: server obyektni `HEAD` qiladi (hajm e'lon qilinganga teng, tur `video/mp4`), so'ng baytlarini tekshiradi (R2 `Range` o'qishi; butun fayl xotiraga olinmaydi). Yaroqsiz bo'lsa obyekt **o'chiriladi** va `422` + `code` (`size_mismatch`, `bad_type`, `bad_structure`, `bad_brand`, `unsupported_video_codec`, `unsupported_audio_codec`, `rotated`, `bad_dimensions`, `too_long`, `moov_too_large`...). Yaroqli bo'lsa `posts.main_video` yoziladi (`PATCH` bilan bir xil: konflikt tekshiruvi, tahrir tarixi, jurnal, sahifani yangilash). Xuddi shu token bilan takroriy chaqiruv xavfsiz (`alreadyApplied: true`).
+
+**Qabul qilinadigan fayl:** MP4 (brendlar `isom`, `iso2`, `avc1`, `mp41`, `mp42`; `qt  ` rad), video H.264 (`avc1/avc3`), audio AAC yoki umuman yo'q, 16..4096 px, <= 3600 s, buramagan/aks ettirilmagan (matritsa identik), `moov` <= 32 MB, bo'laklangan (fragmented) MP4 emas. E'lon qilingan tur HECH QACHON ishonilmaydi — faqat baytlar. `moov` oxirida bo'lsa (`faststart` emas) rad etilmaydi, lekin javobda `warnings: ["not_faststart"]` — `ffmpeg -i in.mp4 -c copy -movflags +faststart out.mp4` bilan tuzatish tavsiya etiladi (aks holda video yuklab bo'lingandan keyin boshlanadi).
+
+**Saqlash:** `posts.main_video` — `{ source: "upload", key, url, posterUrl: null, width, height, seconds, mime }` (yangi migratsiya yo'q). `key` va `jobId` ommaviy javobda chiqmaydi. Olib tashlash — avvalgidek `mainVideoJobId: null` (MCP: `update_post` `main_video_job_id=null`).
+
+**Tozalash:** har soatda (`23 * * * *`) `upload-video/` ostidagi, 6 soatdan eski va hech bir postning `main_video->>'key'` qiymati bo'lmagan obyektlar o'chiriladi (chiqindi qutisidagi postlar ham "ishora" hisoblanadi).
+
+**Chegara:** `MAIN_VIDEO_MAX_BYTES` (standart 314572800 = 300 MB).
+
+**Konnektor (MCP):** `create_main_video_upload` (`posts:write` + `media:upload`; `id`, `size_bytes`; yuklash chegarasi hisobiga kiradi) va `complete_main_video_upload` (`id`, `upload_token`, majburiy `expected_updated_at`). Natijada `put_url`, `headers`, `curl` misoli qaytadi.
+
+**R2 bucket'ida bir martalik CORS qoidasi (qo'lda; faqat BRAUZERDAN yuklash uchun — `curl` uchun kerak emas):** Cloudflare -> R2 -> bucket -> Settings -> CORS Policy:
+
+```json
+[
+  {
+    "AllowedOrigins": ["https://blog.abdusoft.uz"],
+    "AllowedMethods": ["PUT"],
+    "AllowedHeaders": ["content-type"],
+    "MaxAgeSeconds": 3600
+  }
+]
+```
+
+CORS qoidasi bo'lmasa brauzer `PUT`ni rad etadi (panelda "tarmoq xatosi yoki CORS" xabari); API va `curl` ishlayveradi. Videoni sahifada ijro etish uchun `GET` CORS kerak emas (`<video src>` oddiy so'rov).
+
 ## Narx, chegaralar, maxfiylik
 
 - **Narx.** Ommaviy repozitoriyda standart hosted runner daqiqalari bepul. Odatiy ish: ishga tushish ~1 daqiqa (runner + `pnpm install` + keshlar) + render. O'lchangan (mahalliy M1, 8 yadro, 4 parallel kadr, sovuq bundle): 56.6 s showcase video **60 s**da (~1.06 s/video soniya), 9 kadrli ko'rik **6.8 s**da, MP4 **6.5 MB**. Hosted 4 vCPU sekinroq bo'lishi mumkin: taxminlar ~2 s/video soniya (`dry_run` tugagan ishlar o'lchovidan o'zi aniqlashtiradi) + ~1 daqiqa ishga tushish. Repozitoriy yopiq bo'lsa daqiqalar tarif bo'yicha hisoblanadi — shu hujjat ommaviy repozitoriyga mo'ljallangan.

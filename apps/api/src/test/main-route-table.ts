@@ -1,3 +1,4 @@
+// (Egasi o'z MP4 videosi qo'shilgach `POST /admin/posts/:id/main-video/upload[/complete]` ro'yxatga kiritildi: bu marshrutlar bayroqsiz, doim mavjud.)
 /** `main` (MCP qo'shilishidan oldin) Hono marshrut jadvali: `app.routes` -> "METHOD path". MCP bayrog'i o'chiq bo'lganda aynan shu bo'lishi shart. */
 export const MAIN_ROUTE_TABLE: readonly string[] = [
   "ALL /*",
@@ -54,6 +55,8 @@ export const MAIN_ROUTE_TABLE: readonly string[] = [
   "GET /admin/posts/:id/revisions",
   "GET /admin/posts/:id/revisions/:rid",
   "POST /admin/posts/:id/revisions/:rid/restore",
+  "POST /admin/posts/:id/main-video/upload",
+  "POST /admin/posts/:id/main-video/upload/complete",
   "PATCH /admin/posts/:id",
   "POST /admin/posts/:id/submit",
   "POST /admin/posts/:id/approve",
