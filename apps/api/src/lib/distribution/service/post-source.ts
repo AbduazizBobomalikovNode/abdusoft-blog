@@ -1,5 +1,5 @@
 import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
-import type { SocialPostInput } from "@blog/shared";
+import { socialBlocksFromDoc, type SocialBlock, type SocialPostInput } from "@blog/shared";
 import { config } from "../../../config.js";
 import { db } from "../../../db/index.js";
 import { posts } from "../../../db/schema.js";
@@ -22,6 +22,8 @@ export interface LoadedPost {
   /** Oddiy matn (`posts.content_text`) va TOC sarlavhalari: variant matnining birinchi xatboshilari va sarlavhalar ro'yxati uchun. */
   contentText: string;
   headings: string[];
+  /** Maqola hujjatining (`posts.content_json`) haqiqiy tuzilmasi: sarlavhalar va xatboshilar. */
+  blocks: SocialBlock[];
 }
 
 function headingsOf(toc: unknown): string[] {
@@ -55,12 +57,13 @@ export async function loadPostForDistribution(id: string): Promise<LoadedPost | 
     url: publicPostUrl(row.slug),
     contentText: row.contentText,
     headings: headingsOf(row.toc),
+    blocks: socialBlocksFromDoc(row.contentJson),
   };
 }
 
 /** `buildSocialVariant` kiritishi (maqola matni va sarlavhalari bilan). */
-export function toSocialPostInput(p: Pick<LoadedPost, "title" | "excerpt" | "url" | "tags" | "contentText" | "headings">): SocialPostInput {
-  return { title: p.title, excerpt: p.excerpt, url: p.url, tags: p.tags, contentText: p.contentText, headings: p.headings };
+export function toSocialPostInput(p: Pick<LoadedPost, "title" | "excerpt" | "url" | "tags" | "contentText" | "headings"> & { blocks?: SocialBlock[] }): SocialPostInput {
+  return { title: p.title, excerpt: p.excerpt, url: p.url, tags: p.tags, contentText: p.contentText, headings: p.headings, blocks: p.blocks };
 }
 
 /** GitHub README bloki uchun: so'nggi chop etilgan postlar (yangisi birinchi). */
