@@ -24,6 +24,10 @@ export const DISTRIBUTION_MEDIA_LAYOUTS = ["single", "carousel"] as const;
 /** Instagram caption'idagi hashtag chegarasi (2026-12-08 da telefonda kuzatilgan: 5 tadan ortig'ining `#` belgisi yo'qoladi). */
 export const INSTAGRAM_HASHTAG_LIMIT = 5;
 export const DISTRIBUTION_HASHTAGS_MAX = 30;
+/** Instagram karuseli (Meta API): 2..20 element. UI 10 ta bilan cheklanadi (Telegram tanlagichi kabi); avtomatik tanlov ham 10 tagacha. */
+export const INSTAGRAM_CAROUSEL_MIN = 2;
+export const INSTAGRAM_CAROUSEL_MAX = 20;
+export const INSTAGRAM_CAROUSEL_AUTO_MAX = 10;
 
 const LengthSchema = z.enum(DISTRIBUTION_LENGTHS);
 const PlacementSchema = z.enum(DISTRIBUTION_LINK_PLACEMENTS);
@@ -79,8 +83,17 @@ export function mergeDistributionOptions(base: DistributionOptions, patch: Distr
     link: { ...base.link, ...stripUndefined(patch.link ?? {}) },
     hashtags: { ...base.hashtags, ...stripUndefined(patch.hashtags ?? {}) },
     ...(thread ? { thread } : {}),
-    media: { ...base.media, ...stripUndefined(patch.media ?? {}) },
+    media: mergeMedia(base.media, patch.media),
   };
+}
+
+/** Media turi o'zgarsa, eski turdan qolgan `items`/`layout` ko'chmaydi (masalan karusel -> video): faqat patchda aniq berilgani qoladi. */
+function mergeMedia(base: DistributionOptions["media"], patch: DistributionOptionsPatch["media"]): DistributionOptions["media"] {
+  const p = stripUndefined(patch ?? {});
+  if (p.kind !== undefined && p.kind !== base.kind) {
+    return { kind: base.kind, source: base.source, ...p };
+  }
+  return { ...base, ...p };
 }
 
 function stripUndefined<T extends object>(o: T): T {
@@ -135,13 +148,39 @@ export function validateDistributionOptions(provider: DistributionProviderId, o:
   if (provider === "instagram" && o.hashtags.max > INSTAGRAM_HASHTAG_LIMIT) return `Instagram: ko'pi bilan ${INSTAGRAM_HASHTAG_LIMIT} ta hashtag (ko'pi ishlamaydi)`;
   if (o.thread?.enabled && provider !== "x") return "Zanjir (thread) rejimi faqat X uchun";
   if (o.thread?.numbering && provider !== "x") return "Zanjir raqamlash faqat X uchun";
-  if (o.media.kind === "images" && o.media.layout === "single") return "Bir nechta rasm uchun layout «single» bo'lmaydi";
+  return validateMediaOptions(o.media);
+}
+
+/**
+ * `media` ning ichki izchilligi (provayderdan mustaqil): karusel 2..20 rasm, video — 0 yoki 1 ta `video` element.
+ * `images`da `items` yo'q bo'lsa — postdagi rasmlardan avtomatik tanlanadi (soni API qatlamida tekshiriladi).
+ * Qaysi provayderda ruxsat borligi (faqat Instagram) API qatlamida (`unsupportedMediaMessage`).
+ */
+function validateMediaOptions(m: DistributionOptions["media"]): string | null {
+  const items = m.items ?? [];
+  if (m.kind === "images") {
+    if (m.layout !== "carousel") return "Bir nechta rasm uchun layout «carousel» bo'lishi shart";
+    if (m.items !== undefined && (items.length < INSTAGRAM_CAROUSEL_MIN || items.length > INSTAGRAM_CAROUSEL_MAX)) {
+      return `Karusel uchun ${INSTAGRAM_CAROUSEL_MIN}–${INSTAGRAM_CAROUSEL_MAX} ta rasm kerak (berilgan: ${items.length})`;
+    }
+    if (items.some((i) => i.kind === "video")) return "Karusel elementi video bo'lmaydi (faqat rasm)";
+    if (new Set(items.map((i) => i.url)).size !== items.length) return "Karuselda bir rasm ikki marta tanlangan";
+    return null;
+  }
+  if (m.kind === "video") {
+    if (items.length > 1 || items.some((i) => i.kind !== "video")) return "Video uchun ko'pi bilan 1 ta video element beriladi";
+    if (m.layout !== undefined && m.layout !== "single") return "Video uchun layout faqat «single»";
+    return null;
+  }
+  if (m.layout === "carousel") return "Layout «carousel» faqat rasmlar (images) uchun";
+  if (items.some((i) => i.kind === "video")) return "Video element faqat media.kind «video» bilan";
   return null;
 }
 
 /** `options.media` -> eski `imageChoice` (moslik: yuborish yo'li hamon `imageChoice` bilan ishlaydi). 1-faza: faqat none|image + auto|cover|og. */
 export function mediaToImageChoice(media: DistributionOptions["media"]): "auto" | "cover" | "og" | "none" {
   if (media.kind === "none") return "none";
+  if (media.kind === "images" || media.kind === "video") return "auto";
   return media.source === "cover" || media.source === "og" ? media.source : "auto";
 }
 
@@ -193,6 +232,8 @@ export const DISTRIBUTION_PRESETS: Record<DistributionProviderId, readonly Distr
     { key: "short", label: "Qisqa", description: "~300 belgi, 5 hashtag, havolasiz.", options: { length: "s", link: { include: false, placement: "none" }, hashtags: { max: INSTAGRAM_HASHTAG_LIMIT }, media: IMG } },
     { key: "medium", label: "O'rta", description: "~1000 belgi, 5 hashtag, havolasiz.", options: { length: "m", link: { include: false, placement: "none" }, hashtags: { max: INSTAGRAM_HASHTAG_LIMIT }, media: IMG } },
     { key: "full", label: "To'liq", description: "~2100 belgi, 5 hashtag, havolasiz.", options: { length: "l", link: { include: false, placement: "none" }, hashtags: { max: INSTAGRAM_HASHTAG_LIMIT }, media: IMG } },
+    { key: "carousel", label: "Karusel", description: "Postdagi rasmlar (muqova + matn ichidagi, 10 tagacha) karusel sifatida; 2 ta rasm kerak. Hammasi birinchi rasm nisbatiga kesiladi.", options: { length: "m", link: { include: false, placement: "none" }, hashtags: { max: INSTAGRAM_HASHTAG_LIMIT }, media: { kind: "images", source: "auto", layout: "carousel" } } },
+    { key: "reel", label: "Reels", description: "Postning asosiy videosi Reels sifatida (feedga ham chiqadi); asosiy video kerak.", options: { length: "m", link: { include: false, placement: "none" }, hashtags: { max: INSTAGRAM_HASHTAG_LIMIT }, media: { kind: "video", source: "auto" } } },
   ],
   github: [],
 };

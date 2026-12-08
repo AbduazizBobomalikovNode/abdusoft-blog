@@ -17,9 +17,13 @@ import type { ProviderId } from "../types.js";
  * Variant sozlamalarini (`options`/`presetKey`) tekshirish va yozish uchun maydonlarga aylantirish. Sof funksiyalar (DB yo'q).
  */
 
-/** 1-faza: faqat `media.kind` none|image va `source` auto|cover|og qabul qilinadi; qolgani 2-fazada shu yerdan olib tashlanadi. */
-export function unsupportedMediaMessage(o: DistributionOptions): string | null {
+/**
+ * Media cheklovi (provayderga bog'liq). Hamma provayderda: `media.kind` none|image va `source` auto|cover|og (1-faza qoidasi).
+ * FAQAT Instagram: `images` (karusel; `source` content, `items`, `layout: carousel`) va `video` (Reel; `items` — bitta video). Boshqalarda "hali qo'llanmaydi".
+ */
+export function unsupportedMediaMessage(provider: ProviderId, o: DistributionOptions): string | null {
   const m = o.media;
+  if (provider === "instagram" && (m.kind === "images" || m.kind === "video")) return null;
   if (m.kind === "images" || m.kind === "video") return `media.kind «${m.kind}» hali qo'llanmaydi (2-faza)`;
   if (m.source === "content") return "media.source «content» hali qo'llanmaydi (2-faza)";
   if (m.items !== undefined && m.items.length > 0) return "media.items hali qo'llanmaydi (2-faza)";
@@ -45,7 +49,7 @@ export function resolveExplicitOptions(
     base = existing?.options ?? defaultDistributionOptions(provider);
   }
   const options = mergeDistributionOptions(base, input.options ?? undefined);
-  const bad = validateDistributionOptions(provider, options) ?? unsupportedMediaMessage(options);
+  const bad = validateDistributionOptions(provider, options) ?? unsupportedMediaMessage(provider, options);
   return bad ? { ok: false, error: bad } : { ok: true, options, presetKey };
 }
 

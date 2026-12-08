@@ -1,8 +1,10 @@
 import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
-import { socialBlocksFromDoc, type SocialBlock, type SocialPostInput } from "@blog/shared";
+import { socialBlocksFromDoc, type ChannelPostImageOption, type PostMainVideo, type SocialBlock, type SocialPostInput } from "@blog/shared";
 import { config } from "../../../config.js";
 import { db } from "../../../db/index.js";
 import { posts } from "../../../db/schema.js";
+import { collectPostImages } from "../../../telegram/channel-versions.js";
+import { parseStoredMainVideo } from "../../posts/main-video.js";
 import { tagsForPostIds } from "../../../routes/posts.js";
 import type { DistributionPost } from "../types.js";
 
@@ -24,6 +26,10 @@ export interface LoadedPost {
   headings: string[];
   /** Maqola hujjatining (`posts.content_json`) haqiqiy tuzilmasi: sarlavhalar va xatboshilar. */
   blocks: SocialBlock[];
+  /** Karusel uchun tanlanishi mumkin rasmlar: muqova birinchi, so'ng matn ichidagi rasmlar hujjat tartibida (Telegram tanlagichi bilan bir xil `collectPostImages`). */
+  availableImages: ChannelPostImageOption[];
+  /** Asosiy video (Reel manbasi); yo'q yoki buzuq bo'lsa `null`. */
+  mainVideo: PostMainVideo | null;
 }
 
 function headingsOf(toc: unknown): string[] {
@@ -58,6 +64,8 @@ export async function loadPostForDistribution(id: string): Promise<LoadedPost | 
     contentText: row.contentText,
     headings: headingsOf(row.toc),
     blocks: socialBlocksFromDoc(row.contentJson),
+    availableImages: collectPostImages(row),
+    mainVideo: parseStoredMainVideo(row.mainVideo),
   };
 }
 

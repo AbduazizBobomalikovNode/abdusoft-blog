@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import sharp from "sharp";
 import type { DistributionImageChoice } from "@blog/shared";
 import { config } from "../../../config.js";
@@ -30,9 +30,22 @@ export interface ImagePostRef {
   coverUrl: string | null;
 }
 
-export type SocialImageResult =
-  | { ok: true; source: "cover" | "og"; sourceUrl: string; buffer: Buffer; mime: "image/jpeg"; width: number; height: number; sizeBytes: number; fingerprint: string }
-  | { ok: false; error: string };
+interface SocialImageData {
+  sourceUrl: string;
+  buffer: Buffer;
+  mime: "image/jpeg";
+  width: number;
+  height: number;
+  sizeBytes: number;
+  fingerprint: string;
+}
+
+/** Keshdagi rasm manbasi: bitta rasm (`cover`/`og`), karusel elementi (`content` ham) yoki Reel muqovasi (`reel_cover`). */
+export type SocialImageSource = "cover" | "og" | "content" | "reel_cover";
+export type SocialImageOk = SocialImageData & { ok: true; source: SocialImageSource };
+export type PreparedMediaImage = SocialImageOk | { ok: false; error: string };
+
+export type SocialImageResult = (SocialImageData & { ok: true; source: "cover" | "og" }) | { ok: false; error: string };
 
 export function ogImageSourceUrl(slug: string): string {
   return `${config.WEB_ORIGIN.replace(/\/+$/, "")}/${encodeURIComponent(slug)}/opengraph-image-${OG_IMAGE_ROUTE_SUFFIX}`;
@@ -54,16 +67,32 @@ export function setSocialImageLoader(next: SourceLoader | null): void {
   loader = next ?? getPreparedImage;
 }
 
-async function toSocialJpeg(input: Buffer): Promise<{ buffer: Buffer; width: number; height: number }> {
+/**
+ * JPEG + uzun tomon <= 1440. `targetAspect` berilsa (karusel: birinchi element nisbati) markazdan AYNAN shu nisbatga kesiladi;
+ * aks holda faqat 4:5 .. 1.91:1 chegarasidan chiqqanda kesiladi.
+ */
+async function toSocialJpeg(input: Buffer, targetAspect?: number): Promise<{ buffer: Buffer; width: number; height: number }> {
   const meta = await sharp(input).metadata();
   const w = meta.width ?? 0;
   const h = meta.height ?? 0;
   let pipeline = sharp(input);
   if (w > 0 && h > 0) {
     const aspect = w / h;
-    if (aspect > SOCIAL_ASPECT_MAX) pipeline = pipeline.extract({ left: Math.floor((w - Math.floor(h * SOCIAL_ASPECT_MAX)) / 2), top: 0, width: Math.floor(h * SOCIAL_ASPECT_MAX), height: h });
+    if (targetAspect !== undefined) {
+      if (aspect > targetAspect + 0.005) {
+        const cw = Math.max(1, Math.round(h * targetAspect));
+        pipeline = pipeline.extract({ left: Math.floor((w - cw) / 2), top: 0, width: cw, height: h });
+      } else if (aspect < targetAspect - 0.005) {
+        const ch = Math.max(1, Math.round(w / targetAspect));
+        pipeline = pipeline.extract({ left: 0, top: Math.floor((h - ch) / 2), width: w, height: ch });
+      }
+    } else if (aspect > SOCIAL_ASPECT_MAX) pipeline = pipeline.extract({ left: Math.floor((w - Math.floor(h * SOCIAL_ASPECT_MAX)) / 2), top: 0, width: Math.floor(h * SOCIAL_ASPECT_MAX), height: h });
     else if (aspect < SOCIAL_ASPECT_MIN) pipeline = pipeline.extract({ left: 0, top: Math.floor((h - Math.floor(w / SOCIAL_ASPECT_MIN)) / 2), width: w, height: Math.floor(w / SOCIAL_ASPECT_MIN) });
   }
+  return encodeJpeg(pipeline);
+}
+
+async function encodeJpeg(pipeline: ReturnType<typeof sharp>): Promise<{ buffer: Buffer; width: number; height: number }> {
   const { data, info } = await pipeline
     .resize({ width: SOCIAL_IMAGE_MAX_SIDE, height: SOCIAL_IMAGE_MAX_SIDE, fit: "inside", withoutEnlargement: true })
     .jpeg({ quality: JPEG_QUALITY })
@@ -71,13 +100,18 @@ async function toSocialJpeg(input: Buffer): Promise<{ buffer: Buffer; width: num
   return { buffer: data, width: info.width, height: info.height };
 }
 
-async function fromSource(kind: "cover" | "og", url: string): Promise<SocialImageResult> {
+type FromSourceKind = "cover" | "og" | "content" | "reel_cover";
+
+async function fromSource(kind: FromSourceKind, url: string, mode: { targetAspect?: number; noCrop?: boolean } = {}): Promise<PreparedMediaImage> {
   if (kind === "og" && !isOwnWebOriginUrl(url)) return { ok: false, error: "OG rasm manzili blogning o'z veb-originida emas" };
   // OG rasm: yo'naltirishdan keyin ham manzil blogning o'z veb-originida qolishi shart (aks holda tashqi manzilga olib ketilmasin).
   const prepared = kind === "og" ? await loader(url, { allowRedirect: (u) => isOwnWebOriginUrl(u.href) }) : await loader(url);
-  if (!prepared.ok) return { ok: false, error: kind === "og" ? `Saytning OG rasmini olib bo'lmadi: ${prepared.error}` : `Muqova rasmini olib bo'lmadi: ${prepared.error}` };
+  if (!prepared.ok) {
+    const what = kind === "og" ? "Saytning OG rasmini" : kind === "cover" ? "Muqova rasmini" : kind === "reel_cover" ? "Video muqovasini (poster)" : "Matn ichidagi rasmni";
+    return { ok: false, error: `${what} olib bo'lmadi: ${prepared.error}` };
+  }
   try {
-    const out = await toSocialJpeg(prepared.buffer);
+    const out = mode.noCrop ? await encodeJpeg(sharp(prepared.buffer)) : await toSocialJpeg(prepared.buffer, mode.targetAspect);
     return {
       ok: true,
       source: kind,
@@ -102,7 +136,7 @@ export async function prepareSocialImage(post: ImagePostRef, choice: Distributio
   let lastError = "Rasm manbasi yo'q";
   if (wantCover) {
     if (post.coverUrl) {
-      const res = await fromSource("cover", post.coverUrl);
+      const res = (await fromSource("cover", post.coverUrl)) as SocialImageResult;
       if (res.ok) return res;
       lastError = res.error;
     } else if (choice === "cover") {
@@ -110,11 +144,37 @@ export async function prepareSocialImage(post: ImagePostRef, choice: Distributio
     }
   }
   if (wantOg) {
-    const res = await fromSource("og", ogImageSourceUrl(post.slug));
+    const res = (await fromSource("og", ogImageSourceUrl(post.slug))) as SocialImageResult;
     if (res.ok) return res;
     lastError = choice === "auto" && post.coverUrl ? `${lastError}; ${res.error}` : res.error;
   }
   return { ok: false, error: lastError };
+}
+
+/** Karusel elementi (post rasmi): `cover`/`content` — postdagi rasm URL'i, `og` — saytning o'z OG rasmi. */
+export interface CarouselSourceItem {
+  url: string;
+  kind: "cover" | "og" | "content";
+}
+
+/**
+ * Karusel rasmlari: HAMMASI birinchi (muvaffaqiyatli tayyorlangan) elementning chegaralangan (4:5..1.91:1) nisbatiga markazdan kesiladi
+ * (Meta karuselni birinchi rasm bo'yicha kesadi — shu nisbatni oldindan o'zimiz beramiz). Natija element tartibida; xato element `ok:false`.
+ */
+export async function prepareCarouselImages(items: readonly CarouselSourceItem[]): Promise<PreparedMediaImage[]> {
+  const out: PreparedMediaImage[] = [];
+  let target: number | undefined;
+  for (const item of items) {
+    const res = await fromSource(item.kind, item.url, target === undefined ? {} : { targetAspect: target });
+    if (res.ok && target === undefined && res.height > 0) target = res.width / res.height;
+    out.push(res);
+  }
+  return out;
+}
+
+/** Reel muqovasi: asosiy videoning `posterUrl`i JPEG'ga o'tkaziladi (KESILMAYDI — video nisbatida qoladi). */
+export async function prepareReelCover(posterUrl: string): Promise<PreparedMediaImage> {
+  return fromSource("reel_cover", posterUrl, { noCrop: true });
 }
 
 /** Rasm manbasi (yuklamasdan): ko'rsatish uchun URL. */
@@ -131,11 +191,14 @@ export async function publicMediaBase(): Promise<string> {
 }
 
 /**
- * Instagram/Threads uchun ommaviy JPEG URL: bir xil rasm (xesh bo'yicha) qayta saqlanmaydi; post uchun eskirgan keshlar o'chiriladi.
+ * Instagram/Threads uchun ommaviy JPEG URL: bir xil rasm (xesh bo'yicha) qayta saqlanmaydi. Eski keshlar BU YERDA o'chirilmaydi
+ * (karusel/Reel bir nechta rasmni ketma-ket keshlaydi; yuborish davomida oldingisini o'chirib yubormaslik uchun) — faqat `last_used_at`
+ * yangilanadi; eskirgan qatorlarni tozalash alohida ish (keyingi bosqich).
  * Faqat YUBORISH paytida chaqiriladi (oldindan ko'rishda fayl yozilmaydi).
  */
-export async function ensurePublicImageUrl(postId: string, image: Extract<SocialImageResult, { ok: true }>): Promise<string> {
-  const [existing] = await db.select().from(distributionImages).where(and(eq(distributionImages.postId, postId), eq(distributionImages.fingerprint, image.fingerprint))).limit(1);
+export async function ensurePublicImageUrl(postId: string, image: SocialImageOk): Promise<string> {
+  const byFingerprint = and(eq(distributionImages.postId, postId), eq(distributionImages.fingerprint, image.fingerprint));
+  const [existing] = await db.update(distributionImages).set({ lastUsedAt: new Date() }).where(byFingerprint).returning();
   if (existing) return existing.url;
   const stored = await storeProcessedFile({ buffer: image.buffer, ext: "jpg", mime: "image/jpeg", width: image.width, height: image.height });
   const [row] = await db
@@ -144,14 +207,11 @@ export async function ensurePublicImageUrl(postId: string, image: Extract<Social
     .onConflictDoNothing()
     .returning();
   if (!row) {
-    const [again] = await db.select().from(distributionImages).where(and(eq(distributionImages.postId, postId), eq(distributionImages.fingerprint, image.fingerprint))).limit(1);
+    const [again] = await db.update(distributionImages).set({ lastUsedAt: new Date() }).where(byFingerprint).returning();
     await deleteStoredFile(stored.key).catch(() => undefined);
     if (again) return again.url;
     throw new Error("Rasm keshini yozib bo'lmadi");
   }
-  // Eskirgan keshlar (bu post uchun) tozalanadi — eng so'nggisi qoladi.
-  const stale = await db.delete(distributionImages).where(and(eq(distributionImages.postId, postId), ne(distributionImages.id, row.id))).returning();
-  for (const s of stale) await deleteStoredFile(s.storageKey).catch(() => undefined);
   return stored.url;
 }
 
