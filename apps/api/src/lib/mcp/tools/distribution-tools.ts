@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DISTRIBUTION_PLAN_MAX_DELAY_MINUTES, DISTRIBUTION_PRESET_KEY_MAX, DISTRIBUTION_PROVIDERS, DistributionOptionsPatchSchema, findDistributionPreset, type DistributionItemDto, type DistributionOptionsPatch, type DistributionVersionDto } from "@blog/shared";
+import { DISTRIBUTION_PLAN_MAX_DELAY_MINUTES, DISTRIBUTION_PRESET_KEY_MAX, DISTRIBUTION_PROVIDERS, DistributionOptionsPatchSchema, findDistributionPreset, type DistributionItemDto, type DistributionMediaPreview, type DistributionOptionsPatch, type DistributionVersionDto } from "@blog/shared";
 import { clearPrimary, createVersion, deleteVersion, getVersion, listVersions, setPrimary, toVersionDto, updateVersion, versionOverrides } from "../../distribution/service/versions.js";
 import { cancel, getDistributionDto, listPostDistributions, removeFromPlatform, retry, saveDraft, schedule, sendNow, type DraftInput, type QueueInput } from "../../distribution/service/actions.js";
 import { checkPlan, clearPlan, setPlan } from "../../distribution/service/plans.js";
@@ -38,7 +38,7 @@ const presetKeyField = z
   .optional()
   .describe("A preset key from list_distribution_presets (e.g. 'short-card', 'thread'): the text is computed deterministically from the post (title, excerpt, headings, first paragraphs, tags; no AI) and its options are applied. For this call only; it beats a saved or chosen variant.");
 const optionsField = DistributionOptionsPatchSchema.optional().describe(
-  "Partial variant options merged over the preset (or the channel default): { length: 's'|'m'|'l', link: { include, placement: text|card|attachment|bio|none }, hashtags: { max 0-30 (Instagram max 5) }, thread: { enabled, numbering } (X), media: { kind: none|image, source: auto|cover|og } }. Placements: card = LinkedIn only, attachment = Threads only, bio = Instagram only, reply is not supported yet. media.kind images/video and source content are NOT supported yet and are rejected.",
+  "Partial variant options merged over the preset (or the channel default): { length: 's'|'m'|'l', link: { include, placement: text|card|attachment|bio|none }, hashtags: { max 0-30 (Instagram max 5) }, thread: { enabled, numbering } (X), media: { kind: none|image|images|video, source: auto|cover|og|content, layout: single|carousel, items: [{ url, kind: cover|og|content|video }] } }. Placements: card = LinkedIn only, attachment = Threads only, bio = Instagram only, reply is not supported yet. MEDIA (Instagram ONLY; other channels reject images/video/content/items/carousel with a clear error): kind 'images' (requires layout 'carousel'; the 'carousel' preset sets it) = a carousel of 2..20 images (omit items to auto-pick up to 10 from the post: cover first, then body images in document order; every image is cropped to the FIRST item's aspect, clamped 4:5..1.91:1, and sent as JPEG); kind 'video' = a Reel made from the post's main video (the post must have one; 16:9 is allowed with a warning, 9:16 recommended; 3 s - 15 min, max 300 MB; the cover is the video's poster; share_to_feed is always on). Items are addressed by their URL (exactly the `url` of an entry in preview_distribution -> media.available, which lists the post's cover and body images) plus kind: 'cover' | 'content' for images (a URL that is not one of the post's images is rejected), a single { kind: 'video' } item for video (optional). Shortcuts: preset_key 'carousel' / 'reel' (Instagram). Use preview_distribution first to see media.available, the selected media.items, the video summary and any media errors. Nothing is sent by previewing.",
 );
 const textField = z.string().max(20_000).optional().describe("The exact text to post. Omit to use the saved hand-edited text, else the chosen variant (the channel's preset or named version, if one is set - see set_distribution_choice), else the channel's default template. Not used for github.");
 
@@ -49,6 +49,17 @@ function item(d: DistributionItemDto): Record<string, unknown> {
   const { createdBy: _c, ...rest } = d;
   void _c;
   return rest;
+}
+
+/** Compact media preview: selected items, the post's pickable images (url + kind + alt) and the main video summary. */
+function mediaOut(m: DistributionMediaPreview): Record<string, unknown> {
+  return {
+    kind: m.kind,
+    layout: m.layout,
+    items: m.items.map((i) => ({ url: i.url, kind: i.kind, width: i.width, height: i.height, ...(i.error ? { error: i.error } : {}) })),
+    available: m.available.map((a) => ({ url: a.url, kind: a.kind, alt: a.alt })),
+    video: m.video ? { url: m.video.url, posterUrl: m.video.posterUrl, width: m.video.width, height: m.video.height, seconds: m.video.seconds, sizeBytes: m.video.sizeBytes } : null,
+  };
 }
 
 function draftOf(args: { text?: string | undefined; image?: "auto" | "cover" | "og" | "none" | undefined; link_mode?: "article" | "text" | undefined; x_thread?: boolean | undefined; x_thread_numbering?: boolean | undefined; preset_key?: string | undefined; options?: DistributionOptionsPatch | undefined }): DraftInput {
@@ -106,7 +117,7 @@ export const previewDistributionTool = defineTool({
   name: "preview_distribution",
   title: "Preview a post's distribution to a channel",
   description:
-    U + "Show exactly what would be posted to one channel for one post: the text (your override, the saved hand-edited text, the chosen variant - preset or named version - if one is set, else the channel's default template), its length counted the platform's way against the limit, the image that would be used, and the preflight checklist (ok/warn/error) in the same shape as the Telegram checks. Read-only; nothing is saved or sent and no social platform is contacted.",
+    U + "Show exactly what would be posted to one channel for one post: the text (your override, the saved hand-edited text, the chosen variant - preset or named version - if one is set, else the channel's default template), its length counted the platform's way against the limit, the image that would be used, for Instagram the `media` block (carousel/Reel: selected items, the post's available images with their URLs, the main video summary), and the preflight checklist (ok/warn/error) in the same shape as the Telegram checks. Read-only; nothing is saved or sent and no social platform is contacted.",
   scope: "blog:read",
   inputSchema: { post_id: uuidField("post id"), channel: channelField, text: textField, preset_key: presetKeyField, options: optionsField, image: imageField, link_mode: linkModeField, x_thread: xThreadField, x_thread_numbering: xThreadNumberingField },
   annotations: READ_ONLY,
@@ -128,6 +139,7 @@ export const previewDistributionTool = defineTool({
         imageChoice: preview.imageChoice,
         linkMode: preview.linkMode,
         variant: { source: preview.variantSource, presetKey: preview.presetKey, options: preview.options },
+        ...(preview.media && preview.provider === "instagram" ? { media: mediaOut(preview.media) } : {}),
         ...(preview.provider === "x" ? { xThread: preview.xThread, xThreadNumbering: preview.xThreadNumbering, ...(preview.threadParts ? { threadParts: preview.threadParts.map((p, i) => ({ n: i + 1, text: p.text, weight: p.weight, ...(p.over ? { over: true } : {}) })), threadPartCount: preview.threadParts.length, threadMaxParts: preview.threadMaxParts } : {}) } : {}),
         canSend: preview.canSend,
         errors: preview.errorCount,
@@ -135,7 +147,7 @@ export const previewDistributionTool = defineTool({
         checks: preview.checks.map((c) => ({ status: c.status, group: c.group, title: c.title, message: c.message, ...(c.value !== null ? { value: c.value } : {}), ...(c.limit !== null ? { limit: c.limit } : {}) })),
         distribution: preview.distribution ? item(preview.distribution) : null,
         previouslySent: preview.previouslySent ? { sentAt: preview.previouslySent.sentAt, url: preview.previouslySent.externalUrl } : null,
-        ...untrusted(["post.title", "text", "defaultText", "threadParts[].text", "checks[].value", "previouslySent.url", "distribution.text", "distribution.lastErrorMessage"]),
+        ...untrusted(["post.title", "text", "defaultText", "threadParts[].text", "media.available[].alt", "checks[].value", "previouslySent.url", "distribution.text", "distribution.lastErrorMessage"]),
       },
       shrink: [{ key: "defaultText", mode: "drop", note: "defaultText was dropped to fit." }],
     };
@@ -637,7 +649,7 @@ export const listDistributionPresetsTool = defineTool({
   name: "list_distribution_presets",
   title: "List a post's distribution presets for a channel",
   description:
-    U + "List the ready-made variants (presets) for one post + social channel, each COMPUTED NOW from the post (title, excerpt, headings, first paragraphs, tags; deterministic template, no AI; never stored): key, label, options, the exact text, its length against the platform limit, where the link goes, hashtag count, the preflight checks and canSend. Also the channel's current choice (a preset or a named version) and the default options. Telegram has its own variants (preview_channel_post). Read-only; nothing is sent. Use a preset by passing preset_key to preview_distribution / send_distribution / schedule_distribution / set_distribution_plan, or make it the channel's choice with set_distribution_choice.",
+    U + "List the ready-made variants (presets) for one post + social channel, each COMPUTED NOW from the post (title, excerpt, headings, first paragraphs, tags; deterministic template, no AI; never stored): key, label, options, the exact text, its length against the platform limit, where the link goes, hashtag count, the preflight checks and canSend. Also the channel's current choice (a preset or a named version) and the default options. Instagram also lists 'carousel' (2..20 post images) and 'reel' (the post's main video); one that cannot be used now shows why in failingChecks, and the picked images/video are in preview_distribution -> media. Telegram has its own variants (preview_channel_post). Read-only; nothing is sent. Use a preset by passing preset_key to preview_distribution / send_distribution / schedule_distribution / set_distribution_plan, or make it the channel's choice with set_distribution_choice.",
   scope: "blog:read",
   inputSchema: { post_id: uuidField("post id"), channel: versionChannelField },
   annotations: READ_ONLY,
