@@ -92,6 +92,34 @@ describe("presets are computed on every call and never stored", () => {
       for (const pr of r.data.presets) expect(pr.text).toBe(buildSocialVariant(provider, postSource.toSocialPostInput(loaded), findDistributionPreset(provider, pr.key)!.options).text);
     }
   });
+  it("with a real document (blocks) the API text equals the shared builder and keeps headings on their own line", async () => {
+    const p = await post();
+    const t = (text: string) => ({ type: "text", text });
+    const para = (text: string) => ({ type: "paragraph", content: [t(text)] });
+    const doc = {
+      type: "doc",
+      content: [
+        { type: "heading", attrs: { level: 2 }, content: [t("Birinchi bo'lim")] },
+        para("Bu birinchi xatboshi: maqola matni haqida ancha uzun va batafsil gap. Ikkinchi gap ham shu yerda."),
+        para("Bu ikkinchi xatboshi: yana ancha uzun va batafsil gap. Ikkinchi gap ham shu yerda."),
+        { type: "codeBlock", content: [t("const KOD = 1; // ko'rinmasin")] },
+      ],
+    };
+    await db.update(s.posts).set({ contentJson: doc }).where(eq(s.posts.id, p.id));
+    const loaded = (await postSource.loadPostForDistribution(p.id))!;
+    expect(loaded.blocks.map((b) => b.type)).toEqual(["heading", "paragraph", "paragraph"]);
+    for (const provider of ["linkedin", "instagram", "threads"] as const) {
+      const r = await presets.listPresetPreviews(p.id, provider);
+      if (!r.ok) throw new Error(r.error.message);
+      for (const pr of r.data.presets) {
+        expect(pr.text).toBe(buildSocialVariant(provider, postSource.toSocialPostInput(loaded), findDistributionPreset(provider, pr.key)!.options).text);
+        expect(pr.text).not.toContain("KOD");
+      }
+    }
+    const ig = await presets.listPresetPreviews(p.id, "instagram");
+    if (!ig.ok) throw new Error(ig.error.message);
+    expect(ig.data.presets.find((x) => x.key === "full")!.text).toMatch(/Birinchi boʻlim\nBu birinchi xatboshi:[^\n]*\n\nBu ikkinchi xatboshi/);
+  });
   it("rejects github, unknown post and refreshes after the post is edited", async () => {
     const p = await post();
     const gh = await presets.listPresetPreviews(p.id, "github");

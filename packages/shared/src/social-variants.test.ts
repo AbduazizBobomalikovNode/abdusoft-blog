@@ -10,6 +10,8 @@ import {
   findDistributionPreset,
   INSTAGRAM_HASHTAG_LIMIT,
   mergeDistributionOptions,
+  normalizeUzbekApostrophes,
+  socialBlocksFromDoc,
   SOCIAL_TEXT_LIMITS,
   toHashtags,
   validateDistributionOptions,
@@ -164,5 +166,87 @@ describe("options schema and rules", () => {
     expect(m.thread).toEqual({ enabled: true, numbering: false });
     expect(m.media).toEqual(base.media);
     expect(mergeDistributionOptions(base, null)).toBe(base);
+  });
+});
+
+describe("socialBlocksFromDoc and block-based variants", () => {
+  const t = (text: string) => ({ type: "text", text });
+  const p = (text: string) => ({ type: "paragraph", content: [t(text)] });
+  const h = (level: number, text: string) => ({ type: "heading", attrs: { level }, content: [t(text)] });
+  const sentence = (n: number, k: number) => `Bu ${n}-xatboshining ${k}-gapi: Node.js haqida yetarlicha uzun va batafsil matn keladi.`;
+  const para = (n: number) => [1, 2, 3].map((k) => sentence(n, k)).join(" ");
+  const DOC = {
+    type: "doc",
+    content: [
+      h(2, "Birinchi bo'lim sarlavhasi"),
+      p(para(1)),
+      p(para(2)),
+      h(3, "Ikkinchi bo'lim ichida yurish kerak"),
+      p(para(3)),
+      { type: "bulletList", content: [{ type: "listItem", content: [p("Birinchi band: tez va oson usul")] }, { type: "listItem", content: [p("Ikkinchi band: ishonchli va xavfsiz")] }] },
+      { type: "codeBlock", attrs: { language: "ts" }, content: [t("const SECRET_CODE = 42; // kod ko'rinmasligi kerak")] },
+      { type: "horizontalRule" },
+      { type: "blockquote", content: [p("ℹ️ Muhim eslatma: sitata ham xatboshi sifatida olinadi va uzunligi yetarli.")] },
+      h(2, "Uchinchi bo'lim"),
+      p(para(4)),
+    ],
+  };
+  const blocks = socialBlocksFromDoc(DOC);
+  const post: SocialPostInput = { title: "Hujjatli maqola", excerpt: "Qisqa tavsif.", url: URL, tags: ["ai"], contentText: "eski yassi matn ".repeat(30), headings: ["Eski sarlavha"], blocks };
+  const opts = (provider: DistributionProviderId, length: "s" | "m" | "l") => ({ ...defaultDistributionOptions(provider), length, link: { include: false, placement: "none" as const } });
+
+  it("extracts headings and paragraphs, prefixes list items, skips code and rules", () => {
+    expect(blocks.filter((b) => b.type === "heading").map((b) => [b.level, b.text])).toEqual([[2, "Birinchi bo'lim sarlavhasi"], [3, "Ikkinchi bo'lim ichida yurish kerak"], [2, "Uchinchi bo'lim"]]);
+    expect(blocks.some((b) => b.text.includes("SECRET_CODE"))).toBe(false);
+    expect(blocks.filter((b) => b.text.startsWith("• ")).map((b) => b.text)).toEqual(["• Birinchi band: tez va oson usul", "• Ikkinchi band: ishonchli va xavfsiz"]);
+    expect(blocks.find((b) => b.text.startsWith("ℹ️"))?.type).toBe("paragraph");
+    expect(socialBlocksFromDoc(null)).toEqual([]);
+  });
+
+  it("every provider and length: headings on their own line, real paragraphs separated by blank lines, code skipped, limit respected", () => {
+    for (const provider of ["instagram", "linkedin", "threads"] as const) {
+      for (const length of ["s", "m", "l"] as const) {
+        const { text } = buildSocialVariant(provider, post, opts(provider, length));
+        expect(measureSocialText(provider, text)).toBeLessThanOrEqual(SOCIAL_TEXT_LIMITS[provider]);
+        expect(text).not.toContain("SECRET_CODE");
+        expect(text).not.toContain("eski yassi");
+        for (const hd of ["Birinchi boʻlim sarlavhasi", "Ikkinchi boʻlim ichida yurish kerak", "Uchinchi boʻlim"]) {
+          const idx = text.indexOf(hd);
+          if (idx >= 0) {
+            expect(idx === 0 || text[idx - 1] === "\n").toBe(true);
+            expect(text[idx + hd.length]).toBe("\n");
+          }
+        }
+      }
+    }
+    const full = buildSocialVariant("instagram", post, opts("instagram", "l")).text;
+    expect(full).toContain(`Birinchi boʻlim sarlavhasi\n${normalizeUzbekApostrophes(para(1))}\n\n${normalizeUzbekApostrophes(para(2))}\n\n`);
+    expect(full).toContain("Ikkinchi boʻlim ichida yurish kerak\n");
+    expect(full).toContain("• Birinchi band: tez va oson usul\n• Ikkinchi band: ishonchli va xavfsiz");
+  });
+
+  it("drops a heading whose first paragraph does not fit", () => {
+    const tight: SocialPostInput = { ...post, excerpt: null, blocks: [{ type: "heading", level: 2, text: "Yetim sarlavha" }, { type: "paragraph", text: para(1).repeat(20) }] };
+    const { text } = buildSocialVariant("threads", tight, { ...opts("threads", "s"), length: "m" });
+    expect(measureSocialText("threads", text)).toBeLessThanOrEqual(500);
+    const withHeading = text.includes("Yetim sarlavha");
+    if (withHeading) expect(text).toMatch(/Yetim sarlavha\n\S/);
+  });
+
+  it("Cyrillic and emoji documents fit the limit", () => {
+    const cyr = { type: "doc", content: [h(2, "Кириш қисми"), p("Бу кирилл ёзувидаги узун ҳамда батафсил хатбоши. Иккинчи гап ҳам бор. Учинчи гап эса охирида келади."), p("Иккинчи хатбоши: " + "Ўзбек тили ".repeat(30)), p("🎉 Эмоджи билан хатбоши " + "🔥".repeat(80))] };
+    const cyrPost: SocialPostInput = { title: "Кирилл сарлавҳа 🚀", excerpt: null, url: URL, tags: ["Ўзбек"], blocks: socialBlocksFromDoc(cyr) };
+    for (const provider of ["instagram", "linkedin", "threads"] as const) {
+      for (const length of ["s", "m", "l"] as const) {
+        const { text } = buildSocialVariant(provider, cyrPost, opts(provider, length));
+        expect(measureSocialText(provider, text)).toBeLessThanOrEqual(SOCIAL_TEXT_LIMITS[provider]);
+      }
+    }
+    expect(buildSocialVariant("instagram", cyrPost, opts("instagram", "l")).text).toContain("Кириш қисми\nБу кирилл");
+  });
+
+  it("without blocks it falls back to the flat contentText", () => {
+    const { text } = buildSocialVariant("instagram", { ...post, blocks: undefined }, opts("instagram", "m"));
+    expect(text).toContain("eski yassi");
   });
 });

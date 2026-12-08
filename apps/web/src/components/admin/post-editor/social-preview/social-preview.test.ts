@@ -5,6 +5,7 @@ import { MessageCircle, Repeat2 } from "lucide-react";
 import { ActionRow } from "./parts";
 import { splitXThread } from "@blog/shared";
 import { SocialPreview, type SocialPreviewModel } from ".";
+import { instagramPreviewAspect } from "./instagram-preview-card";
 
 const base: SocialPreviewModel = {
   provider: "linkedin",
@@ -71,6 +72,18 @@ describe("SocialPreview", () => {
     expect(short).not.toContain("text-sky-600 dark:text-sky-400\">https://");
     expect(short).toContain("#tag");
     expect(short).not.toContain("social-ig-no-image");
+  });
+
+  it("Instagram preview keeps the real aspect ratio clamped to 4:5..1.91:1 (no square crop)", () => {
+    expect(instagramPreviewAspect(1280, 720)).toBeCloseTo(1.78, 2);
+    expect(instagramPreviewAspect(1000, 1000)).toBe(1);
+    expect(instagramPreviewAspect(2000, 1000)).toBe(1.91);
+    expect(instagramPreviewAspect(500, 1000)).toBe(4 / 5);
+    expect(instagramPreviewAspect(0, 0)).toBe(1.91);
+    const html = render({ provider: "instagram", limit: 2200, text: "qarang #tag" });
+    expect(html).toContain("social-ig-image");
+    expect(html).not.toContain("aspect-square");
+    expect(html).not.toContain("aspect-[4/5]");
   });
 
   it("GitHub renders the markdown list", () => {

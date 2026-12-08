@@ -413,7 +413,7 @@ function ChannelPanel({ postId, postStatus, channel, item, initialVersions, init
       {/* Sozlamalar (Matn / Havola / Hashtag / Rasm / X zanjiri) */}
       {!isGithub ? (
         <>
-          <OptionsFields provider={provider} options={shownOptions} imageSupported={Boolean(caps?.image)} disabled={!actions.edit || busy} threadFrozen={threadFrozen} threadMaxParts={thread?.maxParts ?? 15} onChange={onOptionsChange} />
+          <OptionsFields provider={provider} options={shownOptions} imageSupported={Boolean(caps?.image)} disabled={!actions.edit || busy} threadFrozen={threadFrozen} threadMaxParts={thread?.maxParts ?? 15} onChange={onOptionsChange} legacy={!sel} />
           {threadFrozen ? <p className="text-xs text-amber-700 dark:text-amber-300" data-testid="dist-x-thread-frozen">Zanjirning {item?.threadPosted} ta tvitu allaqachon platformada — matn va rejim o&apos;zgarmaydi, qayta urinish qolgan qismdan davom etadi.</p> : null}
           {caps?.image ? (
             <div className="flex flex-col gap-1">

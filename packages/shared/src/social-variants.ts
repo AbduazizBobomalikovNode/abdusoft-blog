@@ -213,6 +213,8 @@ export interface SocialPostInput {
   contentText?: string | null | undefined;
   /** Maqola sarlavhalari (TOC), tartib bilan. */
   headings?: readonly string[] | undefined;
+  /** Maqola hujjatidan (`socialBlocksFromDoc`) olingan haqiqiy tuzilma: bor bo'lsa, `contentText`/`headings` o'rniga ishlatiladi. */
+  blocks?: readonly SocialBlock[] | undefined;
 }
 
 export interface SocialVariant {
@@ -314,7 +316,105 @@ function fitSentences(text: string, budget: number, counter: Measure): string {
   return acc || truncateSocialText(text, budget, counter);
 }
 
-function paragraphsOf(post: SocialPostInput, norm: (s: string) => string): string[] {
+export interface SocialBlock {
+  type: "heading" | "paragraph";
+  level?: 2 | 3;
+  text: string;
+}
+
+interface SocialDocNode {
+  type?: string;
+  text?: string;
+  attrs?: Record<string, unknown>;
+  content?: SocialDocNode[];
+}
+
+const SKIPPED_NODES = new Set(["codeBlock", "image", "horizontalRule", "table", "video", "iframe", "embed", "figure"]);
+
+function inlineText(node: SocialDocNode): string {
+  if (node.type === "text") return node.text ?? "";
+  if (node.type === "hardBreak") return " ";
+  if (node.type && SKIPPED_NODES.has(node.type)) return "";
+  return (node.content ?? []).map(inlineText).join("");
+}
+
+/**
+ * Tiptap hujjatidan ijtimoiy matn bloklari (SOF funksiya): h2/h3 -> sarlavha; paragraf, sitata (callout ham), ro'yxat elementi ("• ") -> xatboshi.
+ * Kod bloklari, rasm, jadval, video/embed va gorizontal chiziq tashlab ketiladi. Bo'shliqlar faqat blok ICHIDA yig'iladi.
+ */
+export function socialBlocksFromDoc(doc: unknown): SocialBlock[] {
+  const out: SocialBlock[] = [];
+  const clean = (n: SocialDocNode) => inlineText(n).replace(/\s+/g, " ").trim();
+  const walk = (node: SocialDocNode, listPrefix: boolean): void => {
+    const type = node.type;
+    if (!type || SKIPPED_NODES.has(type)) return;
+    if (type === "heading") {
+      const level = node.attrs?.level;
+      const text = clean(node);
+      if (text && (level === 2 || level === 3)) out.push({ type: "heading", level, text });
+      else if (text) out.push({ type: "paragraph", text });
+      return;
+    }
+    if (type === "paragraph") {
+      const text = clean(node);
+      if (text) out.push({ type: "paragraph", text: listPrefix ? `• ${text}` : text });
+      return;
+    }
+    const isItem = type === "listItem" || type === "taskItem";
+    let prefixed = false;
+    for (const child of node.content ?? []) {
+      // Element ichidagi birinchi xatboshigina "• " oladi; ichma-ich ro'yxatlar o'z elementlarida oladi.
+      const first = isItem && !prefixed && child.type === "paragraph";
+      if (first) prefixed = true;
+      walk(child, first || (listPrefix && !isItem));
+    }
+  };
+  if (doc && typeof doc === "object") walk(doc as SocialDocNode, false);
+  return out;
+}
+
+interface ContentUnit {
+  /** Shu xatboshidan oldin kelgan maqola sarlavhasi (bo'lsa). */
+  heading: string | null;
+  text: string;
+}
+
+function unitsFromBlocks(post: SocialPostInput, norm: (s: string) => string): ContentUnit[] {
+  const title = norm(post.title.trim()).toLowerCase();
+  const excerpt = post.excerpt ? norm(post.excerpt.trim()).toLowerCase() : "";
+  const out: ContentUnit[] = [];
+  let pending: string | null = null;
+  let list: string[] = [];
+  const push = (text: string) => {
+    const low = text.toLowerCase();
+    if (text.length < 40 || (excerpt && (excerpt.startsWith(low) || low.startsWith(excerpt)))) return;
+    out.push({ heading: pending, text });
+    pending = null;
+  };
+  const flushList = () => {
+    if (list.length > 0) push(list.join("\n"));
+    list = [];
+  };
+  for (const b of post.blocks ?? []) {
+    const text = norm(b.text.replace(/\s+/g, " ").trim());
+    if (!text) continue;
+    if (b.type === "heading") {
+      flushList();
+      if (text.toLowerCase() !== title) pending = text;
+      continue;
+    }
+    if (text.startsWith("• ")) {
+      list.push(text);
+      continue;
+    }
+    flushList();
+    push(text);
+  }
+  flushList();
+  return out;
+}
+
+function flatParagraphs(post: SocialPostInput, norm: (s: string) => string): string[] {
   const text = (post.contentText ?? "").replace(/\r\n?/g, "\n");
   const known = new Set([post.title, ...(post.headings ?? [])].map((s) => norm(s.trim()).toLowerCase()));
   const excerpt = post.excerpt ? norm(post.excerpt.trim()).toLowerCase() : "";
@@ -327,6 +427,29 @@ function paragraphsOf(post: SocialPostInput, norm: (s: string) => string): strin
     out.push(p);
   }
   return out;
+}
+
+/** Hujjat bloklari bo'lsa — sarlavhali xatboshilar; bo'lmasa — eski yassi `contentText` (sarlavhasiz). */
+function contentUnitsOf(post: SocialPostInput, norm: (s: string) => string): ContentUnit[] {
+  if (post.blocks && post.blocks.length > 0) return unitsFromBlocks(post, norm);
+  return flatParagraphs(post, norm).map((text) => ({ heading: null, text }));
+}
+
+function paragraphsOf(post: SocialPostInput, norm: (s: string) => string): string[] {
+  return contentUnitsOf(post, norm).map((u) => u.text);
+}
+
+/** Ro'yxat ("• " qatorlari) qatorma-qator, qolgani gap chegarasida sig'diriladi. */
+function fitBlock(text: string, budget: number, counter: Measure): string {
+  if (!text.includes("\n")) return fitSentences(text, budget, counter);
+  if (counter(text) <= budget) return text;
+  let acc = "";
+  for (const line of text.split("\n")) {
+    const next = acc ? `${acc}\n${line}` : line;
+    if (counter(next) > budget) break;
+    acc = next;
+  }
+  return acc;
 }
 
 const FOLLOW_PHRASE = "To'liq maqola:";
@@ -367,8 +490,23 @@ function buildSingle(provider: Exclude<DistributionProviderId, "github">, post: 
       body = `${body}${sep}${block}`;
       return true;
     }
-    const fitted = fitSentences(block, free, measure);
+    const fitted = fitBlock(block, free, measure);
     if (fitted && measure(fitted) >= 40) body = `${body}${sep}${fitted}`;
+    return false;
+  };
+
+  /** Sarlavha o'z qatorida, xatboshi shu qatordan keyin; xatboshi sig'masa yetim sarlavha qo'shilmaydi. */
+  const addUnit = (u: ContentUnit): boolean => {
+    if (!u.heading) return addBlock(u.text);
+    const sep = body ? "\n\n" : "";
+    const head = `${sep}${u.heading}\n`;
+    const free = room - measure(`${body}${head}`);
+    if (measure(u.text) <= free) {
+      body = `${body}${head}${u.text}`;
+      return true;
+    }
+    const fitted = fitBlock(u.text, free, measure);
+    if (fitted && measure(fitted) >= 40) body = `${body}${head}${fitted}`;
     return false;
   };
 
@@ -377,10 +515,10 @@ function buildSingle(provider: Exclude<DistributionProviderId, "github">, post: 
     const wantsMore = provider === "x" ? o.length !== "s" : true;
     if (wantsMore) {
       let go = addBlock(excerpt);
-      const paras = paragraphsOf(post, norm);
+      const units = contentUnitsOf(post, norm);
       if (go && o.length !== "s") {
         const headings = (post.headings ?? []).map((h) => norm(h.trim())).filter(Boolean);
-        if (o.length === "l" && provider !== "x" && headings.length >= 2) {
+        if (o.length === "l" && provider !== "x" && !post.blocks?.length && headings.length >= 2) {
           const lines: string[] = [];
           for (const h of headings.slice(0, 6)) {
             const next = [...lines, `• ${h}`].join("\n");
@@ -390,8 +528,8 @@ function buildSingle(provider: Exclude<DistributionProviderId, "github">, post: 
           if (lines.length >= 2) body = `${body}\n\n${lines.join("\n")}`;
         }
         const maxParas = o.length === "m" ? 6 : 30;
-        for (const p of paras.slice(0, maxParas)) {
-          go = addBlock(p);
+        for (const u of units.slice(0, maxParas)) {
+          go = addUnit(u);
           if (!go) break;
         }
       }

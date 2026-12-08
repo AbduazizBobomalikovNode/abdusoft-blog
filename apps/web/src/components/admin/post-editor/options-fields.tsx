@@ -19,10 +19,12 @@ interface Props {
   /** Zanjir bo'laklarining ko'pi bilan soni (matn tahlilidan). */
   threadMaxParts: number;
   onChange: (next: DistributionOptions) => void;
+  /** "Standart" holat: eski shablon matni variant sozlamalaridan (uzunlik, hashtag) HOSIL BO'LMAGAN, shuning uchun ular ko'rsatilmaydi (matn bilan ziddiyat bo'lmasin). */
+  legacy?: boolean;
 }
 
 /** Variant sozlamalari: matn uzunligi, havola, hashtag, rasm va (X) zanjir. O'zgarish `onChange` orqali to'liq sozlama sifatida qaytadi. */
-export function OptionsFields({ provider, options, imageSupported, disabled, threadFrozen, threadMaxParts, onChange }: Props) {
+export function OptionsFields({ provider, options, imageSupported, disabled, threadFrozen, threadMaxParts, onChange, legacy = false }: Props) {
   const apply = (change: OptionsChange) => onChange(changeOptions(provider, options, change));
   const placements = linkPlacementsFor(provider);
   const maxTags = hashtagMaxFor(provider);
@@ -35,6 +37,11 @@ export function OptionsFields({ provider, options, imageSupported, disabled, thr
     <div className="flex flex-col gap-3 rounded-lg border border-border p-3" data-testid="dist-options">
       <h4 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Sozlamalar</h4>
 
+      {legacy ? (
+        <p className="text-xs text-muted-foreground" data-testid="dist-opt-legacy-note">
+          Standart shablon: matn uzunligi va hashtag sozlamasi yo&apos;q. Yuqoridan variant tanlang yoki quyidagi sozlamani o&apos;zgartiring — matn variant sifatida qayta quriladi.
+        </p>
+      ) : (
       <div className="flex flex-col gap-1.5">
         <Label className="text-xs">Matn</Label>
         <div className="inline-flex w-fit rounded-lg bg-muted p-1" role="group" aria-label="Matn uzunligi" data-testid="dist-opt-length">
@@ -46,6 +53,7 @@ export function OptionsFields({ provider, options, imageSupported, disabled, thr
           ))}
         </div>
       </div>
+      )}
 
       <div className="flex flex-col gap-1.5">
         <Label className="text-xs">Havola</Label>
@@ -66,6 +74,7 @@ export function OptionsFields({ provider, options, imageSupported, disabled, thr
         ) : null}
       </div>
 
+      {legacy ? null : (
       <div className="flex flex-col gap-1.5">
         <Label htmlFor={`dist-opt-tags-${provider}`} className="text-xs">Hashtag (0–{maxTags})</Label>
         <div className="flex items-center gap-2">
@@ -75,6 +84,7 @@ export function OptionsFields({ provider, options, imageSupported, disabled, thr
         </div>
         {provider === "instagram" ? <p className="text-xs text-muted-foreground">Instagram: 5 tadan ortig&apos;i ishlamaydi (# belgisi yo&apos;qoladi).</p> : null}
       </div>
+      )}
 
       {imageSupported ? (
         <div className="flex flex-col gap-1.5">
