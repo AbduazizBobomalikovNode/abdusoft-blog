@@ -37,6 +37,9 @@ describe("DISTRIBUTION_ENABLED off — no new surface, Telegram unchanged", () =
     ["GET", "/admin/distribution/posts/00000000-0000-4000-8000-000000000000"],
     ["POST", "/admin/distribution/posts/00000000-0000-4000-8000-000000000000/x/send"],
     ["POST", "/admin/distribution/items/00000000-0000-4000-8000-000000000000/cancel"],
+    ["GET", "/admin/distribution/posts/00000000-0000-4000-8000-000000000000/x/presets"],
+    ["PUT", "/admin/distribution/posts/00000000-0000-4000-8000-000000000000/x/choice"],
+    ["DELETE", "/admin/distribution/posts/00000000-0000-4000-8000-000000000000/x/choice"],
   ])("%s %s is not served (even for an admin)", async (method, path) => {
     const res = await app.request(path, { method, headers: { cookie: admin.cookie, "content-type": "application/json" }, body: method === "GET" ? undefined : "{}" });
     expect(res.status).toBe(404);
@@ -47,7 +50,7 @@ describe("DISTRIBUTION_ENABLED off — no new surface, Telegram unchanged", () =
     const jobs = startScheduler();
     expect(jobs).toHaveLength(4); // publish, cleanup, digest, uploaded-video sweep
     for (const j of jobs) j.stop();
-    for (const table of [s.distributions, s.distributionAccounts, s.distributionOauthStates, s.distributionImages]) {
+    for (const table of [s.distributions, s.distributionAccounts, s.distributionOauthStates, s.distributionImages, s.distributionChoices]) {
       expect(await db.select().from(table)).toHaveLength(0);
     }
   });

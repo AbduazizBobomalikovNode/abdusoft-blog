@@ -1,6 +1,15 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { DISTRIBUTION_IMAGE_CHOICES, DISTRIBUTION_PLAN_MAX_DELAY_MINUTES, DISTRIBUTION_PROVIDERS, type CreateDistributionVersionBody, type UpdateDistributionVersionBody } from "@blog/shared";
+import {
+  DISTRIBUTION_IMAGE_CHOICES,
+  DISTRIBUTION_PLAN_MAX_DELAY_MINUTES,
+  DISTRIBUTION_PRESET_KEY_MAX,
+  DISTRIBUTION_PROVIDERS,
+  DistributionOptionsPatchSchema,
+  type CreateDistributionVersionBody,
+  type SetDistributionChoiceBody,
+  type UpdateDistributionVersionBody,
+} from "@blog/shared";
 import { config } from "../config.js";
 import { auth } from "../lib/auth.js";
 import { requireAdmin } from "../lib/require-admin.js";
@@ -11,6 +20,7 @@ import { cancel, getDistributionDto, listPostDistributions, removeFromPlatform, 
 import { listChannels } from "../lib/distribution/service/channels.js";
 import { CredentialsValidationError, saveCredentials } from "../lib/distribution/service/credentials.js";
 import { clearPlan, setPlan, type PlanInput } from "../lib/distribution/service/plans.js";
+import { clearChoice, listPresetPreviews, setChoice } from "../lib/distribution/service/presets.js";
 import { clearPrimary, createVersion, deleteVersion, listVersions, setPrimary, updateVersion } from "../lib/distribution/service/versions.js";
 import { isProviderId } from "../lib/distribution/service/env.js";
 import { buildPreview } from "../lib/distribution/service/prepare.js";
@@ -20,6 +30,7 @@ import { errorResponse } from "./service-response.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const PresetKey = z.string().min(1).max(DISTRIBUTION_PRESET_KEY_MAX);
 const ImageChoice = z.enum(DISTRIBUTION_IMAGE_CHOICES as unknown as [string, ...string[]]);
 const DraftBody = z
   .object({
@@ -28,6 +39,9 @@ const DraftBody = z
     linkMode: z.enum(["article", "text"]).nullable().optional(),
     xThread: z.boolean().optional(),
     xThreadNumbering: z.boolean().optional(),
+    /** Variant: preset kaliti va/yoki qisman options; `null` — variantni olib tashlash. */
+    presetKey: PresetKey.nullable().optional(),
+    options: DistributionOptionsPatchSchema.nullable().optional(),
   })
   .strict();
 const SendBody = DraftBody.extend({ again: z.boolean().optional(), versionId: z.string().regex(UUID_RE).optional() }).strict();
@@ -40,6 +54,8 @@ const CreateVersionBody = z
     fromVersionId: z.string().regex(UUID_RE).optional(),
     imageChoice: ImageChoice.optional(),
     linkMode: z.enum(["article", "text"]).nullable().optional(),
+    presetKey: PresetKey.optional(),
+    options: DistributionOptionsPatchSchema.optional(),
     makePrimary: z.boolean().optional(),
   })
   .strict();
@@ -49,9 +65,14 @@ const UpdateVersionBody = z
     text: z.string().max(20_000).optional(),
     imageChoice: ImageChoice.optional(),
     linkMode: z.enum(["article", "text"]).nullable().optional(),
+    options: DistributionOptionsPatchSchema.optional(),
     expectedUpdatedAt: z.string().min(10).max(40).optional(),
   })
   .strict();
+const ChoiceBody = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("preset"), presetKey: PresetKey }).strict(),
+  z.object({ kind: z.literal("version"), versionId: z.string().regex(UUID_RE) }).strict(),
+]);
 const ScheduleBody = SendBody.extend({ scheduledAt: z.string().min(10).max(40) }).strict();
 const ResolveBody = z.discriminatedUnion("action", [
   z.object({ action: z.literal("mark_sent"), url: z.string().min(8).max(2000), externalId: z.string().max(200).optional() }).strict(),
@@ -202,6 +223,27 @@ export const adminDistributionRoute = new Hono()
     const provider = providerParam(c);
     if (!provider || !UUID_RE.test(postId)) return c.json({ error: "Topilmadi" }, 404);
     return respond(c, await clearPlan(actorOf(c), postId, provider));
+  })
+  // --- Presetlar (har safar hisoblanadi, saqlanmaydi) va asosiy tanlov (preset yoki versiya) ---
+  .get("/posts/:postId/:provider/presets", async (c) => {
+    const postId = c.req.param("postId");
+    const provider = providerParam(c);
+    if (!provider || !UUID_RE.test(postId)) return c.json({ error: "Topilmadi" }, 404);
+    return respond(c, await listPresetPreviews(postId, provider));
+  })
+  .put("/posts/:postId/:provider/choice", async (c) => {
+    const postId = c.req.param("postId");
+    const provider = providerParam(c);
+    if (!provider || !UUID_RE.test(postId)) return c.json({ error: "Topilmadi" }, 404);
+    const parsed = ChoiceBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "Noto'g'ri so'rov tanasi" }, 400);
+    return respond(c, await setChoice(actorOf(c), postId, provider, parsed.data as SetDistributionChoiceBody));
+  })
+  .delete("/posts/:postId/:provider/choice", async (c) => {
+    const postId = c.req.param("postId");
+    const provider = providerParam(c);
+    if (!provider || !UUID_RE.test(postId)) return c.json({ error: "Topilmadi" }, 404);
+    return respond(c, await clearChoice(actorOf(c), postId, provider));
   })
   // --- Nomli matn versiyalari (kanal bo'yicha; GitHub'da yo'q) ---
   .get("/posts/:postId/:provider/versions", async (c) => {

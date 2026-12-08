@@ -6,6 +6,13 @@
 
 ### O'zbekcha
 
+**Tarqatish: variantlar (presetlar), `options` va tanlov — 1-faza (shared + API + Claude)**
+- Har post+kanal uchun tayyor variantlar har safar hisoblanadi (saqlanmaydi, serverda AI yo'q): LinkedIn `short-card`/`medium-text`/`full-text`, X `short`/`no-link`/`thread`, Threads `short-link`/`medium-image`/`long`, Instagram `short`/`medium`/`full`. Matn sarlavha, excerpt, maqola sarlavhalari, birinchi xatboshilar va teglardan provayder o'lchovida chegaraga sig'diriladi (`packages/shared/src/social-variants.ts`). Telegram o'zgarmagan.
+- `options` modeli (`length`, `link.placement`, `hashtags.max`, `thread`, `media`): 1-fazada faqat `media.kind` none|image va `source` auto|cover|og qabul qilinadi, qolgani «hali qo'llanmaydi» xatosi bilan rad etiladi. Eski qatorlar (`options = NULL`) avvalgidek ishlaydi; `rendered_text` muzlatish o'zgarmagan.
+- Tanlov (`distribution_choices`) — «asosiy»ning yagona manbai (preset yoki nomli versiya); `is_primary` ustuni endi o'qilmaydi/yozilmaydi (keyingi migratsiyada olib tashlanadi). Additiv migratsiya `0025` (mavjud asosiy versiyalar tanlovga ko'chiriladi).
+- Instagram hashtag chegarasi 5 (default 5; 5 dan ortig'ini preflight xato deb ko'rsatadi). X: `link.include=false` — havolasiz arzon post. Threads: rasmli postda havola matnga qo'shiladi (variantlarda).
+- API: `GET /admin/distribution/posts/:postId/:provider/presets`, `PUT|DELETE .../choice`; `presetKey` va `options` — preview/draft/send/schedule/plan/versions tanalarida. Claude: `list_distribution_presets`, `set_distribution_choice`, `clear_distribution_choice`; `preset_key`/`options` mavjud vositalarda. Hech narsa avtomatik yuborilmaydi. Admin UI keyingi bosqichda.
+
 **Telegram: reja chop etishdan chiqarilganda saqlanadi + oxirgi yuborish xatosi**
 - Telegram rejasi boshqa kanallar kabi: «Qoralamaga qaytarish» rejani o'chirmaydi (faqat navbat vaqti olinadi); post qayta chiqqanda kechikish HAQIQIY chop etish paytidan qayta hisoblanadi. Arxivlash rejani o'chiradi. Kanalga allaqachon yuborilgan postda har qanday chop etish rejani tozalaydi (ikki marta yuborilmaydi).
 - O'ZGARISH: qo'lda yoki tasdiqlash bilan BIRINCHI chop etishda «saytga chiqqach N daqiqa» rejasi endi bekor qilinmaydi — chop etilgan vaqtdan N daqiqa keyin yuboriladi (boshqa kanallar bilan bir xil). O'tib ketgan aniq vaqt qo'lda chop etishda avvalgidek tashlanadi; scheduler kech qolsa darhol yuboradi.
@@ -63,6 +70,13 @@
 - Yangi nullable ustun `posts.main_video` (additiv migratsiya `0020`); asosiy video qilingan ish o'chirilmaydi
 
 ### English
+
+**Distribution: variants (presets), `options` and choice - phase 1 (shared + API + Claude)**
+- Ready-made variants per post + channel are computed on every call (never stored, no AI on the server): LinkedIn `short-card`/`medium-text`/`full-text`, X `short`/`no-link`/`thread`, Threads `short-link`/`medium-image`/`long`, Instagram `short`/`medium`/`full`. Text is built deterministically from the title, excerpt, headings, first paragraphs and tags and fitted to each provider's own limit (`packages/shared/src/social-variants.ts`). Telegram is untouched.
+- New `options` model (`length`, `link.placement`, `hashtags.max`, `thread`, `media`); phase 1 accepts only `media.kind` none|image with `source` auto|cover|og, the rest is refused as "not supported yet". Existing rows (`options = NULL`) behave exactly as before; `rendered_text` freezing is unchanged.
+- The choice (`distribution_choices`) is the single source of "primary" (a preset or a named version); the `is_primary` column is no longer read or written (dropped in a later migration). Additive migration `0025` (existing primary versions are copied into choices).
+- Instagram hashtag cap is 5 (default 5; preflight errors above 5). X `link.include=false` posts without a URL (cheaper). Threads puts the link in the text when an image is attached (variants).
+- API: `GET /admin/distribution/posts/:postId/:provider/presets`, `PUT|DELETE .../choice`; `presetKey` and `options` on preview/draft/send/schedule/plan/versions. Claude: `list_distribution_presets`, `set_distribution_choice`, `clear_distribution_choice`; `preset_key`/`options` on the existing tools. Nothing is sent automatically. Admin UI follows in the next step.
 
 **Telegram: plan survives unpublish + last send error**
 - The Telegram plan now behaves like the other channels: unpublishing to draft keeps the plan (only the queued time is removed) and the delay is recalculated from the REAL publish time when the post goes live again. Archiving clears it. If the post was already sent to the channel, any publish clears the plan (no second send).

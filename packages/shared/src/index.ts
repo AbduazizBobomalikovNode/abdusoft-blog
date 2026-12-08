@@ -20,3 +20,4 @@ export * from "./video.js";
 export * from "./social-links.js";
 export * from "./distribution.js";
 export * from "./x-thread.js";
+export * from "./social-variants.js";

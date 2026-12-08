@@ -1,5 +1,5 @@
 import { and, eq, inArray } from "drizzle-orm";
-import { DISTRIBUTION_IMAGE_CHOICES, type DistributionImageChoice, type DistributionItemDto, type DistributionLinkMode, type DistributionPostResponse } from "@blog/shared";
+import { DISTRIBUTION_IMAGE_CHOICES, DISTRIBUTION_PRESET_KEY_MAX, findDistributionPreset, type DistributionImageChoice, type DistributionOptions, type DistributionOptionsPatch, type DistributionItemDto, type DistributionLinkMode, type DistributionPostResponse } from "@blog/shared";
 import { db } from "../../../db/index.js";
 import { distributions } from "../../../db/schema.js";
 import { recordAuditSafe } from "../../audit.js";
@@ -9,10 +9,12 @@ import { isDistributionError } from "../errors.js";
 import type { ProviderId } from "../types.js";
 import { PROVIDER_LABEL, ensureFreshAccount, getActiveAccount, safeErrorMessage, toConnected } from "./accounts.js";
 import { listChannels } from "./channels.js";
+import { listChoices, toChoiceDto } from "./choices.js";
+import { legacyColumnsFromOptions, resolveExplicitOptions, syncLegacyIntoOptions } from "./variant-options.js";
 import { distNow, getProvider, providerDeps } from "./env.js";
 import { resolvePlan, type PlanOverrides, type ResolvedPlan } from "./prepare.js";
 import { loadPostForDistribution } from "./post-source.js";
-import { getVersion, listVersionRowsForPost, toVersionDto } from "./versions.js";
+import { getVersion, listVersionRowsForPost, toVersionDto, versionOverrides } from "./versions.js";
 import { getActiveDistribution, getDistribution, listForPost, toItemDto, type DistributionRow } from "./rows.js";
 import { kickDistribution } from "./runner.js";
 
@@ -28,6 +30,9 @@ export interface DraftInput {
   /** Faqat X: zanjir (thread) rejimi va " i/n" raqamlash. `undefined` — o'zgarmaydi. */
   xThread?: boolean | undefined;
   xThreadNumbering?: boolean | undefined;
+  /** Variant: preset kaliti va/yoki qisman `options`. `null` — variantni olib tashlash (eski standart shablon). `undefined` — o'zgarmaydi. */
+  presetKey?: string | null | undefined;
+  options?: DistributionOptionsPatch | null | undefined;
 }
 
 function pgCode(error: unknown): string | undefined {
@@ -48,7 +53,36 @@ export function validateDraft(provider: ProviderId, input: DraftInput): string |
   if (input.imageChoice !== undefined && !DISTRIBUTION_IMAGE_CHOICES.includes(input.imageChoice)) return "Noto'g'ri rasm tanlovi";
   if (input.linkMode !== undefined && input.linkMode !== null && provider !== "linkedin") return "Havola rejimi faqat LinkedIn uchun";
   if ((input.xThread === true || input.xThreadNumbering === true) && provider !== "x") return "Zanjir (thread) rejimi faqat X uchun";
+  if (typeof input.presetKey === "string") {
+    if (provider === "github") return "GitHub README bloki avtomatik yig'iladi — variantlar yo'q";
+    if (input.presetKey.length > DISTRIBUTION_PRESET_KEY_MAX || !findDistributionPreset(provider, input.presetKey)) return `Noma'lum preset: ${input.presetKey.slice(0, DISTRIBUTION_PRESET_KEY_MAX)}`;
+  }
+  if (input.options && typeof input.options === "object" && provider === "github") return "GitHub README bloki avtomatik yig'iladi — variantlar yo'q";
   return null;
+}
+
+/**
+ * Variant (`presetKey`/`options`) berilgan bo'lsa: to'liq sozlamani hisoblaydi, TEKSHIRADI (provayder qoidalari + 1-faza media cheklovi) va
+ * yoziladigan maydonlarni qaytaradi (`options`, `preset_key` va ulardan kelib chiqadigan eski ustunlar). Variant tanlansa qo'lda tahrir
+ * (`text`) tozalanadi (matn presetdan hisoblanadi) — aniq `text` berilmagan bo'lsa. Variant berilmagan bo'lsa — hech narsa o'zgarmaydi.
+ */
+export function variantWrite(
+  provider: ProviderId,
+  input: DraftInput,
+  existing: { options: DistributionOptions | null; presetKey: string | null } | null,
+): { ok: true; fields: Partial<typeof distributions.$inferInsert> } | { ok: false; error: string } {
+  if (input.presetKey === undefined && input.options === undefined) {
+    // Variant berilmadi, lekin qatorda saqlangan options bor: eski maydonlar (rasm/havola/zanjir) ularga ham yoziladi — aks holda options ustun keladi.
+    const legacy = { imageChoice: input.imageChoice, linkMode: input.linkMode, xThread: input.xThread, xThreadNumbering: input.xThreadNumbering };
+    if (!existing?.options || Object.values(legacy).every((v) => v === undefined)) return { ok: true, fields: {} };
+    const options = syncLegacyIntoOptions(provider, existing.options, legacy);
+    return { ok: true, fields: { options, ...legacyColumnsFromOptions(provider, options) } };
+  }
+  if (input.presetKey === null || input.options === null) return { ok: true, fields: { options: null, presetKey: null, ...(input.text === undefined ? { text: null } : {}) } };
+  const r = resolveExplicitOptions(provider, input, existing);
+  if (!r.ok) return r;
+  const options = syncLegacyIntoOptions(provider, r.options, { imageChoice: input.imageChoice, linkMode: input.linkMode, xThread: input.xThread, xThreadNumbering: input.xThreadNumbering });
+  return { ok: true, fields: { options, presetKey: r.presetKey, ...legacyColumnsFromOptions(provider, options), ...(input.text === undefined ? { text: null } : {}) } };
 }
 
 export function draftFields(input: DraftInput): Partial<typeof distributions.$inferInsert> {
@@ -97,8 +131,9 @@ export function auditEntry(action: string, row: DistributionRow, summary: string
 export async function listPostDistributions(postId: string): Promise<ServiceResult<DistributionPostResponse>> {
   const post = await loadPostForDistribution(postId);
   if (!post) return fail("not_found", "Post topilmadi");
-  const [channels, rows, versions] = await Promise.all([listChannels(), listForPost(postId), listVersionRowsForPost(postId)]);
-  return ok({ channels, distributions: rows.map(toItemDto), versions: versions.map(toVersionDto), autoPost: false, ...(post.deletedAt ? { postDeleted: true as const } : {}) });
+  const [channels, rows, versions, choices] = await Promise.all([listChannels(), listForPost(postId), listVersionRowsForPost(postId), listChoices(postId)]);
+  const primaryIds = new Set(choices.filter((c) => c.kind === "version").map((c) => c.versionId));
+  return ok({ channels, distributions: rows.map(toItemDto), versions: versions.map((v) => toVersionDto(v, primaryIds.has(v.id))), choices: choices.map(toChoiceDto), autoPost: false, ...(post.deletedAt ? { postDeleted: true as const } : {}) });
 }
 
 /** Matn/rasm tanlovini saqlaydi (qoralama). Hech narsa yuborilmaydi. */
@@ -110,7 +145,9 @@ export async function saveDraft(actor: Actor, postId: string, provider: Provider
   if (!["draft", "failed", "scheduled"].includes(row.status)) {
     return fail("conflict", row.status === "sending" ? "Hozir yuborilmoqda — tahrirlab bo'lmaydi" : "Avval «tekshirish kerak» holatini hal qiling");
   }
-  if (hasPostedThreadParts(row) && (input.text !== undefined || input.xThread !== undefined || input.xThreadNumbering !== undefined)) return fail("conflict", THREAD_FROZEN_MESSAGE);
+  const variant = variantWrite(provider, input, row);
+  if (!variant.ok) return fail("bad_request", variant.error);
+  if (hasPostedThreadParts(row) && (input.text !== undefined || input.xThread !== undefined || input.xThreadNumbering !== undefined || input.presetKey !== undefined || input.options !== undefined)) return fail("conflict", THREAD_FROZEN_MESSAGE);
   // Rejalashtirilgan tarqatishning matni o'zgarsa, "muzlatilgan" matn ham yangi ko'rsatilgan matnga yangilanadi.
   let frozen: Partial<typeof distributions.$inferInsert> = {};
   if (row.status === "scheduled" && provider !== "github") {
@@ -119,7 +156,7 @@ export async function saveDraft(actor: Actor, postId: string, provider: Provider
   }
   const [updated] = await db
     .update(distributions)
-    .set({ ...draftFields(input), ...frozen, updatedAt: distNow() })
+    .set({ ...variant.fields, ...draftFields(input), ...frozen, updatedAt: distNow() })
     .where(and(eq(distributions.id, row.id), inArray(distributions.status, ["draft", "failed", "scheduled"])))
     .returning();
   if (!updated) return fail("conflict", "Holat o'zgargan — qayta urinib ko'ring");
@@ -158,24 +195,46 @@ async function queue(
   // Zanjirning bir qismi allaqachon yuborilgan: matn/rejim muzlatilgan qiymatlardan olinadi (kiritilgani e'tiborsiz), davom etadi.
   const resumeThread = hasPostedThreadParts(existing);
   if (resumeThread) input = { imageChoice: input.imageChoice, versionId: input.versionId, again: true };
-  const plan = await resolvePlan(postId, provider, { overrides: resumeThread ? { text: existing?.renderedText ?? null, ...(input.imageChoice !== undefined ? { imageChoice: input.imageChoice } : {}) } : toOverrides(input), row: existing });
+  // Tanlangan versiya tekshiriladi (post/kanalga tegishli) va matn/variant berilmasa — yuboriladigan narsa aynan shu versiya (yozilgan `version_id` bilan mos).
+  let versionId: string | null = null;
+  let version: Awaited<ReturnType<typeof getVersion>> = null;
+  if (input.versionId) {
+    version = await getVersion(input.versionId);
+    if (!version || version.postId !== postId || version.provider !== provider) return fail("bad_request", "Versiya topilmadi yoki bu post/kanalga tegishli emas");
+    versionId = version.id;
+  }
+  const useVersion = version !== null && !resumeThread && provider !== "github" && input.text === undefined && input.presetKey === undefined && input.options === undefined;
+  const overrides: PlanOverrides = resumeThread
+    ? { text: existing?.renderedText ?? null, ...(input.imageChoice !== undefined ? { imageChoice: input.imageChoice } : {}) }
+    : useVersion
+      ? { ...versionOverrides(version!), ...toOverrides(input) }
+      : toOverrides(input);
+  const plan = await resolvePlan(postId, provider, { overrides, row: existing, useChoice: true });
   if (!plan) return fail("not_found", "Post topilmadi");
   if (plan.errorCount > 0) return failChecks(plan);
   if (provider !== "github" && !input.again) {
     const sent = await db.select().from(distributions).where(and(eq(distributions.postId, postId), eq(distributions.provider, provider), eq(distributions.status, "sent"))).limit(1);
     if (sent.length > 0) return fail("conflict", "Bu post shu kanalga allaqachon yuborilgan. Yana yuborish dublikat yaratadi — tasdiqlang (again).", { code: "already_sent", previous: toItemDto(sent[0]!) });
   }
-  let versionId: string | null = null;
-  if (input.versionId) {
-    const version = await getVersion(input.versionId);
-    if (!version || version.postId !== postId || version.provider !== provider) return fail("bad_request", "Versiya topilmadi yoki bu post/kanalga tegishli emas");
-    versionId = version.id;
-  }
   const row = await ensureActiveRow(actor, postId, provider);
+  const variant = variantWrite(provider, input, row);
+  if (!variant.ok) return fail("bad_request", variant.error);
+  // Variant (options/preset) ishlatilgan bo'lsa (aniq, qator yoki tanlovdan): amalda qo'llangani qatorga yoziladi — runner/qayta urinish bir xil sozlama bilan ishlasin.
+  const planVariant: Partial<typeof distributions.$inferInsert> =
+    !resumeThread && provider !== "github" && (plan.options || plan.variantSource === "choice" || useVersion)
+      ? {
+          ...(plan.options ? { options: plan.options, presetKey: plan.presetKey } : {}),
+          imageChoice: plan.imageChoice,
+          ...(provider === "linkedin" ? { linkMode: plan.linkMode } : {}),
+          ...(provider === "x" ? { xThread: plan.xThread, xThreadNumbering: plan.xThreadNumbering } : {}),
+        }
+      : {};
   const account = await getActiveAccount(provider);
   const [updated] = await db
     .update(distributions)
     .set({
+      ...variant.fields,
+      ...planVariant,
       ...draftFields(input),
       versionId,
       // Qo'lda yuborish/rejalashtirish "saytga chiqqach" rejasini almashtiradi (reja bilan birga ikki marta yuborilmaydi).
@@ -209,6 +268,8 @@ export function toOverrides(input: DraftInput): PlanOverrides {
   if (input.linkMode !== undefined) o.linkMode = input.linkMode;
   if (input.xThread !== undefined) o.xThread = input.xThread;
   if (input.xThreadNumbering !== undefined) o.xThreadNumbering = input.xThreadNumbering;
+  if (input.presetKey !== undefined) o.presetKey = input.presetKey;
+  if (input.options !== undefined) o.options = input.options;
   return o;
 }
 

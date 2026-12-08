@@ -55,6 +55,8 @@ export function toItemDto(row: DistributionRow): DistributionItemDto {
     externalUrl: row.externalUrl,
     step: row.step,
     versionId: row.versionId,
+    options: row.options ?? null,
+    presetKey: row.presetKey,
     planDelayMinutes: row.planDelayMinutes,
     planMaterializedAt: row.planMaterializedAt?.toISOString() ?? null,
     canResume: Boolean(row.partial && Object.keys(row.partial).length > 0) || (row.threadIds?.length ?? 0) > 0,

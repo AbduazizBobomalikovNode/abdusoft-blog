@@ -1,4 +1,5 @@
 import type { ChannelCheck } from "./dto.js";
+import type { DistributionOptions, DistributionOptionsPatch } from "./social-variants.js";
 
 /**
  * Ijtimoiy tarqatish (LinkedIn, X, Threads, Instagram, GitHub README): API va admin panel o'rtasidagi umumiy turlar
@@ -160,6 +161,9 @@ export interface DistributionItemDto {
   canResume: boolean;
   /** Yuborish/rejalashtirishda ishlatilgan nomli versiya (bo'lmasa yoki versiya o'chirilgan bo'lsa null). */
   versionId: string | null;
+  /** Variant sozlamalari (`options`) va qaysi presetdan boshlangani; eski qatorlarda null (hozirgi xatti-harakat). */
+  options: DistributionOptions | null;
+  presetKey: string | null;
   /** "Saytga chiqqach N daqiqadan keyin" rejasi (0..10080); reja yo'q bo'lsa null. */
   planDelayMinutes: number | null;
   /** Reja haqiqiy vaqtga aylantirilgan (yoki xato bilan yopilgan) payt; null — post hali chop etilmagan, reja kutmoqda. */
@@ -187,6 +191,9 @@ export interface SetDistributionPlanBody {
   /** Faqat X. */
   xThread?: boolean;
   xThreadNumbering?: boolean;
+  /** Preset (`DISTRIBUTION_PRESETS`) yoki qisman `options`; ikkalasi ham bo'lmasa — matn/versiya/tanlov. `null` — variantni olib tashlash. */
+  presetKey?: string | null;
+  options?: DistributionOptionsPatch | null;
 }
 
 export interface DistributionVersionDto {
@@ -198,6 +205,10 @@ export interface DistributionVersionDto {
   imageChoice: DistributionImageChoice;
   /** Faqat LinkedIn. */
   linkMode: DistributionLinkMode | null;
+  /** Variant sozlamalari va qaysi presetdan nusxa olingani (eski versiyalarda null). */
+  options: DistributionOptions | null;
+  basePreset: string | null;
+  /** `distribution_choices`dan hisoblanadi (ustun `is_primary` endi o'qilmaydi). */
   isPrimary: boolean;
   createdBy: string | null;
   createdVia: string;
@@ -212,6 +223,9 @@ export interface CreateDistributionVersionBody {
   fromVersionId?: string;
   imageChoice?: DistributionImageChoice;
   linkMode?: DistributionLinkMode | null;
+  /** Preset matni va sozlamalaridan versiya yaratish (`base_preset`ga yoziladi). */
+  presetKey?: string;
+  options?: DistributionOptionsPatch;
   makePrimary?: boolean;
 }
 
@@ -220,6 +234,8 @@ export interface UpdateDistributionVersionBody {
   text?: string;
   imageChoice?: DistributionImageChoice;
   linkMode?: DistributionLinkMode | null;
+  /** Qisman sozlamalar (mavjud `options` ustiga qo'shiladi); matn o'zgarmaydi. */
+  options?: DistributionOptionsPatch;
   /** Ixtiyoriy optimistik tekshiruv: versiyaning `updatedAt`i shunga teng bo'lmasa 409. */
   expectedUpdatedAt?: string;
 }
@@ -255,6 +271,10 @@ export interface DistributionPreviewResponse {
   image: DistributionImagePreview;
   imageChoice: DistributionImageChoice;
   linkMode: DistributionLinkMode | null;
+  /** Amalda qo'llangan variant sozlamalari (yo'q — eski standart shablon) va qaysi manbadan. */
+  options: DistributionOptions | null;
+  presetKey: string | null;
+  variantSource: DistributionVariantSource;
   /** Faqat X: zanjir rejimi, raqamlash va (yoqilgan bo'lsa) bo'laklar — web ko'rinishi va API yuborishi bir xil `splitXThread`dan. */
   xThread: boolean;
   xThreadNumbering: boolean;
@@ -270,9 +290,57 @@ export interface DistributionPreviewResponse {
   previouslySent: DistributionItemDto | null;
 }
 
+/** Variant manbasi tartibi: aniq options/preset -> qator -> tanlov (choice) -> provayder standarti. */
+export type DistributionVariantSource = "explicit" | "row" | "choice" | "default";
+
+/** Post + kanal uchun "asosiy" tanlov (preset yoki nomli versiya). Yagona manba: `distribution_choices`. */
+export interface DistributionChoiceDto {
+  postId: string;
+  provider: DistributionProviderId;
+  kind: "preset" | "version";
+  presetKey: string | null;
+  versionId: string | null;
+  setBy: string | null;
+  setAt: string;
+}
+
+export type SetDistributionChoiceBody = { kind: "preset"; presetKey: string } | { kind: "version"; versionId: string };
+
+/** Bitta preset: hisoblangan ko'rinish (saqlanmaydi, har safar qayta hisoblanadi). */
+export interface DistributionPresetPreview {
+  key: string;
+  label: string;
+  description: string;
+  options: DistributionOptions;
+  text: string;
+  length: number;
+  limit: number | null;
+  unit: DistributionProviderCapabilitiesDto["textUnit"];
+  /** Faqat X zanjiri. */
+  threadParts: { text: string; weight: number; over: boolean }[] | null;
+  /** Havola amalda qayerda (text | card | attachment | bio | none). */
+  linkPlacement: string;
+  hashtagCount: number;
+  checks: ChannelCheck[];
+  errorCount: number;
+  warnCount: number;
+  canSend: boolean;
+}
+
+export interface DistributionPresetsResponse {
+  provider: DistributionProviderId;
+  postId: string;
+  presets: DistributionPresetPreview[];
+  choice: DistributionChoiceDto | null;
+  /** Hozirgi tanlov (choice) bo'lmasa ishlatiladigan provayder standart sozlamalari. */
+  defaultOptions: DistributionOptions;
+}
+
 export interface DistributionPostResponse {
   channels: DistributionChannelDto[];
   distributions: DistributionItemDto[];
+  /** Kanallar bo'yicha tanlovlar (preset yoki versiya). */
+  choices: DistributionChoiceDto[];
   /** Barcha kanallar bo'yicha nomli versiyalar (`provider` bo'yicha guruhlanadi). */
   versions: DistributionVersionDto[];
   /** Doim `false`: chop etilganda hech narsa avtomatik yuborilmaydi. */

@@ -1,4 +1,6 @@
-import { DISTRIBUTION_VERSION_MAX_PER_CHANNEL, type DistributionImageChoice, type DistributionItemDto, type DistributionLinkMode, type DistributionProviderId, type DistributionVersionDto } from "@blog/shared";
+import { DISTRIBUTION_VERSION_MAX_PER_CHANNEL, type DistributionImageChoice, type DistributionOptions, type DistributionItemDto, type DistributionLinkMode, type DistributionProviderId, type DistributionVersionDto } from "@blog/shared";
+
+import { optionsEqual } from "./distribution-variants";
 
 /** Kanal paneli: nomli matn versiyalari uchun sof yordamchilar (React'siz, sinovga qulay). */
 
@@ -31,8 +33,11 @@ export function versionLimitText(versions: readonly DistributionVersionDto[]): s
 }
 
 /** Tahrirlagichdagi qiymatlar saqlangan versiyadan farq qiladimi (autosave kerakmi). */
-export function isVersionDirty(version: DistributionVersionDto, editor: { text: string; imageChoice: DistributionImageChoice; linkMode: DistributionLinkMode | null }): boolean {
-  return version.text !== editor.text || version.imageChoice !== editor.imageChoice || version.linkMode !== editor.linkMode;
+export function isVersionDirty(version: DistributionVersionDto, editor: { text: string; imageChoice: DistributionImageChoice; linkMode: DistributionLinkMode | null; options?: DistributionOptions | null }): boolean {
+  if (version.text !== editor.text) return true;
+  // Variant sozlamalari tahrirlagichda bo'lsa (nom: `options`), eski maydonlar ular bilan sinxron — faqat sozlamalar solishtiriladi.
+  if (editor.options) return !optionsEqual(version.options, editor.options);
+  return version.imageChoice !== editor.imageChoice || version.linkMode !== editor.linkMode;
 }
 
 export function saveStateLabel(state: VersionSaveState): string {

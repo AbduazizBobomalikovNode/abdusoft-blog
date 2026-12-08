@@ -6,11 +6,12 @@ import { recordAuditSafe } from "../../audit.js";
 import { SCHEDULER_ACTOR, fail, ok, type Actor, type ServiceResult } from "../../posts/types.js";
 import type { ProviderId } from "../types.js";
 import { getActiveAccount } from "./accounts.js";
-import { auditEntry, draftFields, ensureActiveRow, guardPost, toOverrides, validateDraft, type DraftInput } from "./actions.js";
+import { auditEntry, draftFields, ensureActiveRow, guardPost, toOverrides, validateDraft, variantWrite, type DraftInput } from "./actions.js";
+import { getChoice } from "./choices.js";
 import { distNow } from "./env.js";
 import { resolvePlan, type PlanOverrides } from "./prepare.js";
 import { getActiveDistribution, getLatestSent, toItemDto, type DistributionRow } from "./rows.js";
-import { getVersion, listVersionRowsForPost } from "./versions.js";
+import { getVersion, versionOverrides } from "./versions.js";
 
 /**
  * "Saytga chiqqach N daqiqadan keyin" (Telegram `channel_plan` ning ijtimoiy kanallardagi ekvivalenti).
@@ -46,7 +47,7 @@ export interface PlanCheckSummary {
  * (post hali chop etilmagan — bu kutilgan holat). Yuborish paytida tekshiruv BARIBIR qayta ishlaydi.
  */
 export async function checkPlan(postId: string, provider: ProviderId, input: DraftInput): Promise<PlanCheckSummary | null> {
-  const plan = await resolvePlan(postId, provider, { overrides: toOverrides(input) });
+  const plan = await resolvePlan(postId, provider, { overrides: toOverrides(input), useChoice: true });
   if (!plan) return null;
   const checks = plan.checks.filter((c) => c.id !== "dist.published");
   return {
@@ -79,16 +80,21 @@ export async function setPlan(actor: Actor, postId: string, provider: ProviderId
   if (existing && existing.status !== "draft") {
     return fail("conflict", existing.status === "sending" ? "Hozir yuborilmoqda" : "Bu kanalda faol yuborish bor (rejalashtirilgan/xato/tekshirish kerak) — avval uni bekor qiling yoki hal qiling");
   }
-  // Versiya ham, matn ham berilmasa va kanalda "asosiy" versiya bo'lsa — reja shu versiyaga bog'lanadi (matni yuborish paytida o'qiladi).
-  if (!versionId && provider !== "github" && input.text === undefined && !(existing?.text)) {
-    const primary = (await listVersionRowsForPost(postId, provider)).find((v) => v.isPrimary);
-    if (primary) versionId = primary.id;
+  // Versiya, matn va variant (preset/options) berilmasa — kanal tanlovi (choice) ishlatiladi: versiya bo'lsa reja unga bog'lanadi
+  // (matni yuborish paytida o'qiladi), preset bo'lsa preset kaliti qatorga yoziladi (matni chop etilganda postdan hisoblanadi).
+  let choicePreset: string | null = null;
+  if (!versionId && provider !== "github" && input.text === undefined && input.presetKey === undefined && input.options === undefined && !(existing?.text) && !existing?.options && !existing?.presetKey) {
+    const choice = await getChoice(postId, provider);
+    if (choice?.kind === "version" && choice.versionId) versionId = choice.versionId;
+    else if (choice?.kind === "preset" && choice.presetKey) choicePreset = choice.presetKey;
   }
 
   const row = existing ?? (await ensureActiveRow(actor, postId, provider));
+  const variant = variantWrite(provider, choicePreset ? { ...input, presetKey: choicePreset } : input, row);
+  if (!variant.ok) return fail("bad_request", variant.error);
   const [updated] = await db
     .update(distributions)
-    .set({ ...draftFields(input), versionId, planDelayMinutes: input.delayMinutes, planMaterializedAt: null, updatedAt: distNow() })
+    .set({ ...variant.fields, ...draftFields(input), versionId, planDelayMinutes: input.delayMinutes, planMaterializedAt: null, updatedAt: distNow() })
     .where(and(eq(distributions.id, row.id), eq(distributions.status, "draft")))
     .returning();
   if (!updated) return fail("conflict", "Holat o'zgargan (boshqa so'rov oldinroq) — qayta urinib ko'ring");
@@ -142,11 +148,7 @@ async function overridesFor(row: DistributionRow): Promise<PlanOverrides> {
   if (!row.versionId || row.provider === "github") return {};
   const version = await getVersion(row.versionId);
   if (!version || version.postId !== row.postId || version.provider !== row.provider) return {};
-  return {
-    text: version.text.trim() === "" ? null : version.text,
-    imageChoice: version.imageChoice as PlanOverrides["imageChoice"] & string,
-    ...(version.provider === "linkedin" ? { linkMode: version.linkMode as "article" | "text" | null } : {}),
-  };
+  return versionOverrides(version);
 }
 
 export type MaterializeOutcome = "scheduled" | "failed" | "skipped";
@@ -159,7 +161,7 @@ export async function materializePlanRow(row: DistributionRow, now: Date = distN
   if (row.planDelayMinutes === null || row.planMaterializedAt !== null || row.status !== "draft") return "skipped";
   const provider = row.provider as ProviderId;
   const overrides = await overridesFor(row);
-  const plan = await resolvePlan(row.postId, provider, { overrides, row });
+  const plan = await resolvePlan(row.postId, provider, { overrides, row, useChoice: true });
   if (!plan) return "skipped";
   if (plan.post.status !== "published" || plan.post.deletedAt) return "skipped";
   if (plan.errorCount > 0) {
@@ -181,6 +183,8 @@ export async function materializePlanRow(row: DistributionRow, now: Date = distN
       accountId: account?.id ?? row.accountId,
       imageChoice: plan.imageChoice,
       ...(provider === "linkedin" ? { linkMode: plan.linkMode } : {}),
+      // Variant ishlatilgan bo'lsa: amalda qo'llangani qatorga yoziladi (runner shu sozlama bilan yuboradi).
+      ...(plan.options ? { options: plan.options, presetKey: plan.presetKey, ...(provider === "x" ? { xThread: plan.xThread, xThreadNumbering: plan.xThreadNumbering } : {}) } : {}),
       scheduledAt: at,
       nextAttemptAt: null,
       attempts: 0,

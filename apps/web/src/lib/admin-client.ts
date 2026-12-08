@@ -37,7 +37,11 @@ import type {
   DistributionImageChoice,
   DistributionItemDto,
   DistributionLinkMode,
+  DistributionChoiceDto,
+  DistributionOptionsPatch,
   DistributionPostResponse,
+  DistributionPresetsResponse,
+  SetDistributionChoiceBody,
   DistributionPreviewResponse,
   DistributionVersionDto,
   DistributionVersionsResponse,
@@ -204,6 +208,9 @@ export interface DistributionDraftBody {
   /** Faqat X: zanjir (thread) rejimi va " i/n" raqamlash. */
   xThread?: boolean;
   xThreadNumbering?: boolean;
+  /** Variant: preset kaliti va/yoki sozlamalar (`null` — variantni olib tashlash). Berilsa eski maydonlar (imageChoice/linkMode/zanjir) yuborilmaydi. */
+  presetKey?: string | null;
+  options?: DistributionOptionsPatch | null;
 }
 
 export type DistributionResolveBody =
@@ -246,6 +253,12 @@ export const adminApi = {
   distributionVersionPrimary: (id: string) => adminJson<DistributionVersionDto>(`/admin/distribution/versions/${id}/primary`, { method: "POST" }),
   distributionPrimaryClear: (postId: string, provider: DistributionProviderId) =>
     adminJson<{ cleared: number }>(`/admin/distribution/posts/${postId}/${provider}/primary`, { method: "DELETE" }),
+  distributionPresets: (postId: string, provider: DistributionProviderId) =>
+    adminJson<DistributionPresetsResponse>(`/admin/distribution/posts/${postId}/${provider}/presets`),
+  distributionChoiceSet: (postId: string, provider: DistributionProviderId, body: SetDistributionChoiceBody) =>
+    adminJson<DistributionChoiceDto>(`/admin/distribution/posts/${postId}/${provider}/choice`, { method: "PUT", ...jsonBody(body) }),
+  distributionChoiceClear: (postId: string, provider: DistributionProviderId) =>
+    adminJson<{ cleared: boolean }>(`/admin/distribution/posts/${postId}/${provider}/choice`, { method: "DELETE" }),
   distributionCancel: (id: string) => adminJson<DistributionItemDto>(`/admin/distribution/items/${id}/cancel`, { method: "POST" }),
   distributionRetry: (id: string) => adminJson<DistributionItemDto>(`/admin/distribution/items/${id}/retry`, { method: "POST" }),
   distributionResolve: (id: string, body: DistributionResolveBody) =>

@@ -53,9 +53,13 @@ export const INSTAGRAM_REASON = {
 /** Meta id'lari URL yo'liga qo'yiladi: faqat raqamlar, chegaralangan uzunlik (yo'l/so'rov belgilari kirib kelmasin). */
 export const GRAPH_ID_RE = /^\d{1,32}$/;
 export const isGraphId = (v: unknown): v is string => typeof v === "string" && GRAPH_ID_RE.test(v);
-/** Caption <= 2200 belgi, <= 30 hashtag, <= 20 @mention (media reference). Sanash birligi UNVERIFIED -> code point. */
+/** Caption <= 2200 belgi, <= 20 @mention (media reference). Sanash birligi UNVERIFIED -> code point. */
 export const INSTAGRAM_CAPTION_MAX = 2200;
-export const INSTAGRAM_HASHTAG_MAX = 30;
+/**
+ * Hashtag chegarasi 5 (hujjatdagi 30 emas): 2026-12-08 da telefonda kuzatilgan — captionda 5 tadan ortiq hashtag bo'lsa ortiqchalarining
+ * `#` belgisi yo'qoladi (havolaga aylanmaydi). Standart ham 5; preflight 5 dan ortig'ini xato deb ko'rsatadi.
+ */
+export const INSTAGRAM_HASHTAG_MAX = 5;
 /** Rasm: faqat JPEG, <= 8 MB, nisbat 4:5 .. 1.91:1, kenglik 320..1440 px (tashqarisi masshtablanadi), sRGB. */
 export const INSTAGRAM_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
 export const INSTAGRAM_ASPECT_MIN = 4 / 5;
@@ -78,7 +82,7 @@ export function buildInstagramContainerParams(input: { imageUrl: string; caption
 function renderText(post: DistributionPost, opts: RenderOptions = {}): string {
   const title = normalizeUzbekApostrophes(post.title.trim());
   const excerpt = post.excerpt ? normalizeUzbekApostrophes(post.excerpt.trim()) : "";
-  const tags = toHashtags(post.tags, Math.min(opts.maxHashtags ?? 8, INSTAGRAM_HASHTAG_MAX)).join(" ");
+  const tags = toHashtags(post.tags, Math.min(opts.maxHashtags ?? INSTAGRAM_HASHTAG_MAX, INSTAGRAM_HASHTAG_MAX)).join(" ");
   return fitParts(
     {
       title,
@@ -217,7 +221,7 @@ export function createInstagramProvider(options: InstagramOptions = {}): Distrib
       const text = input.text ?? renderText(input.post);
       const out: ChannelCheck[] = [textCheck({ text, used: codePointLength(text), limit: INSTAGRAM_CAPTION_MAX, unitLabel: "belgi" })];
       const tagCount = (text.match(/(^|\s)#[\p{L}\p{N}_]+/gu) ?? []).length;
-      out.push(check({ id: "text.hashtags", group: "text", status: tagCount > INSTAGRAM_HASHTAG_MAX ? "error" : "ok", title: "Hashtag'lar", message: tagCount > INSTAGRAM_HASHTAG_MAX ? "30 tadan ortiq hashtag — kamaytiring" : "Mos", value: String(tagCount), limit: String(INSTAGRAM_HASHTAG_MAX) }));
+      out.push(check({ id: "text.hashtags", group: "text", status: tagCount > INSTAGRAM_HASHTAG_MAX ? "error" : "ok", title: "Hashtag'lar", message: tagCount > INSTAGRAM_HASHTAG_MAX ? `${INSTAGRAM_HASHTAG_MAX} tadan ortiq hashtag — kamaytiring (ortiqchalarining # belgisi Instagram'da yo'qoladi)` : "Mos", value: String(tagCount), limit: String(INSTAGRAM_HASHTAG_MAX) }));
       const hasUrl = findUrls(text).length > 0;
       out.push(
         check({
