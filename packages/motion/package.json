@@ -36,7 +36,7 @@
     "eslint": "^9.38.0",
     "fontkit": "^2.0.4",
     "@types/fontkit": "^2.0.8",
-    "typescript": "^5.9.3",
+    "typescript": "^7.0.2",
     "typescript-eslint": "^8.46.2",
     "vite": "^8.3.8",
     "vitest": "^5.1.1"
