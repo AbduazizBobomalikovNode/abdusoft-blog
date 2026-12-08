@@ -6,7 +6,7 @@ import { distributionAccounts, distributions } from "../../../db/schema.js";
 import { recordAuditSafe } from "../../audit.js";
 import { SCHEDULER_ACTOR } from "../../posts/types.js";
 import { DistributionError, isDistributionError } from "../errors.js";
-import type { PartialRefs } from "../errors.js";
+import type { PartialRefs, PublishStep } from "../errors.js";
 import type { ImageInput, ProviderId, PublishInput } from "../types.js";
 import { PROVIDER_LABEL, ensureFreshAccount, getActiveAccount, safeErrorMessage, toConnected } from "./accounts.js";
 import { distNow, getProvider, providerDeps } from "./env.js";
@@ -23,6 +23,13 @@ const RATE_LIMIT_MAX_MS = 6 * 3_600_000;
 const RATE_LIMIT_DEFAULT_MS = 15 * 60_000;
 /** `sending` holatida shuncha vaqt turib qolsa — jarayon o'lgan; noaniq natija sifatida "tekshirish kerak". */
 export const STALE_SENDING_MS = 20 * 60_000;
+/** Instagram konteyneri (`processing`): shuncha vaqtdan keyin qayta so'ralmaydi — `containerCreatedAt`dan hisoblanadi. */
+export const PROCESSING_DEADLINE_MS = 30 * 60_000;
+/** `processing` dan keyin qayta so'rash oralig'i (Meta: konteyner holatini daqiqada bir martadan ko'p so'ramang). */
+export const PROCESSING_RETRY_MS = 60_000;
+export const PROCESSING_DEADLINE_MESSAGE = "Instagram konteyneri 30 daqiqada tayyor bo'lmadi — keyinroq qayta urinsangiz o'sha konteynerdan davom etiladi (Meta uni 24 soat saqlaydi)";
+/** Step'lari: shu bosqichlarda uzilgan yuborishda platformada post YARATILMAGAN — xavfsiz qayta rejalanadi. */
+const SAFE_RESUME_STEPS = ["children", "container", "poll"];
 
 export const ACCOUNT_CHANGED_MESSAGE = "Rejalashtirilgandan keyin bu kanalga BOSHQA akkaunt ulangan — yangi akkauntga yuborilmadi. Bekor qilib, qaytadan rejalashtiring (yoki yuboring)";
 
@@ -38,11 +45,20 @@ export function rateLimitDelay(retryAt: Date | undefined, now: Date): number {
   return Math.min(Math.max(retryAt.getTime() - now.getTime(), RATE_LIMIT_MIN_MS), RATE_LIMIT_MAX_MS);
 }
 
+/** `distributions.partial` faqat satrlarni saqlaydi: `childIds` (raqamli id'lar) vergul bilan birlashtiriladi. */
 function partialToStrings(p: PartialRefs | undefined): Record<string, string> | null {
   if (!p) return null;
   const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(p)) if (typeof v === "string" && v) out[k] = v;
+  for (const [k, v] of Object.entries(p)) {
+    if (typeof v === "string" && v) out[k] = v;
+    else if (k === "childIds" && Array.isArray(v) && v.length > 0) out[k] = v.join(",");
+  }
   return Object.keys(out).length > 0 ? out : null;
+}
+
+function partialFromStrings(p: Record<string, string>): PartialRefs {
+  const { childIds, ...rest } = p;
+  return { ...rest, ...(childIds ? { childIds: childIds.split(",").filter(Boolean) } : {}) };
 }
 
 /** Orqa fonda darhol ishga tushirish (so'rov kutmaydi). Testlarda o'chiq — testlar `runDistribution`ni o'zi chaqiradi. */
@@ -56,7 +72,8 @@ export function kickDistribution(id: string): void {
 async function claim(id: string, now: Date): Promise<DistributionRow | null> {
   const [row] = await db
     .update(distributions)
-    .set({ status: "sending", attempts: sql`${distributions.attempts} + 1`, updatedAt: now })
+    // `step` tozalanadi: tiklash (recover) faqat SHU urinish yozgan bosqichga qaraydi.
+    .set({ status: "sending", attempts: sql`${distributions.attempts} + 1`, step: null, updatedAt: now })
     .where(
       and(
         eq(distributions.id, id),
@@ -141,9 +158,34 @@ async function finishFailed(row: DistributionRow, error: unknown, secrets: reado
   const safe = safeErrorMessage(error, secrets);
   const err = isDistributionError(error) ? error : null;
   const step = err?.step ?? row.step ?? null;
-  const partial = partialToStrings(err?.partial) ?? row.partial ?? null;
+  // `err.partial` aniq berilgan bo'lsa (bo'sh ham) u ustun: bo'sh partial saqlangan eski konteynerni o'chiradi (ERROR/EXPIRED).
+  const partial = err?.partial !== undefined ? partialToStrings(err.partial) : row.partial ?? null;
   const base = { lastErrorKind: safe.kind, lastErrorMessage: safe.message, step, partial, updatedAt: now };
   const label = PROVIDER_LABEL[row.provider as ProviderId];
+
+  if (err?.kind === "processing") {
+    // Konteyner hali tayyorlanmoqda: xato emas, urinish HISOBLANMAYDI. Muddat (`containerCreatedAt`dan 30 daq) o'tsa — `failed`.
+    const created = Date.parse(partial?.containerCreatedAt ?? "");
+    if (Number.isFinite(created) && now.getTime() - created < PROCESSING_DEADLINE_MS) {
+      const hit = await db
+        .update(distributions)
+        .set({ ...base, status: "scheduled", attempts: sql`GREATEST(${distributions.attempts} - 1, 0)`, nextAttemptAt: new Date(now.getTime() + PROCESSING_RETRY_MS) })
+        .where(and(eq(distributions.id, row.id), eq(distributions.status, "sending"), claimed(row)))
+        .returning();
+      if (hit.length === 0) return;
+      await recordAuditSafe(SCHEDULER_ACTOR, { action: "distribution.processing", entityType: "distribution", entityId: row.id, summary: `${label}: konteyner tayyorlanmoqda, 60 soniyadan keyin qayta tekshiriladi`, meta: { postId: row.postId, provider: row.provider, attempt: row.attempts } });
+      return;
+    }
+    const hit = await db
+      .update(distributions)
+      .set({ ...base, lastErrorKind: "transient", lastErrorMessage: PROCESSING_DEADLINE_MESSAGE, status: "failed", nextAttemptAt: null })
+      .where(and(eq(distributions.id, row.id), eq(distributions.status, "sending"), claimed(row)))
+      .returning();
+    if (hit.length === 0) return;
+    await recordAuditSafe(SCHEDULER_ACTOR, { action: "distribution.failed", entityType: "distribution", entityId: row.id, summary: `${label}: yuborilmadi (konteyner muddati)`, meta: { postId: row.postId, provider: row.provider, kind: "processing", attempts: row.attempts, step } });
+    await notifyOwner(`❌ <b>${escapeHtml(label)}</b>: «${escapeHtml(titleForNotice)}» yuborilmadi — ${escapeHtml(PROCESSING_DEADLINE_MESSAGE)}`);
+    return;
+  }
 
   if (err?.kind === "outcome_unknown") {
     // Noaniq natija: HECH QACHON avtomatik qayta urinilmaydi — odam platformani tekshiradi.
@@ -234,8 +276,22 @@ export async function runDistribution(id: string, now: Date = distNow()): Promis
       ...(plan.linkMode ? { linkMode: plan.linkMode as DistributionLinkMode } : {}),
       ...(plan.linkAttachment === false ? { linkAttachment: false } : {}),
       ...(providerId === "github" ? { latestPosts: await latestPublishedPosts(config.DISTRIBUTION_GITHUB_README_POSTS) } : {}),
-      ...(row.partial && Object.keys(row.partial).length > 0 ? { resume: row.partial as PartialRefs } : {}),
+      ...(row.partial && Object.keys(row.partial).length > 0 ? { resume: partialFromStrings(row.partial) } : {}),
       ...(thread ? { thread } : {}),
+      ...(providerId === "instagram" && plan.publishMedia ? { media: plan.publishMedia } : {}),
+      ...(providerId === "instagram"
+        ? {
+            // Har bosqichdan keyin darhol saqlanadi (step + partial). `updatedAt` O'ZGARTIRILMAYDI: u shu urinishning claim belgisi (`claimed`).
+            onProgress: async (progressStep: PublishStep, refs: PartialRefs) => {
+              const saved = await db
+                .update(distributions)
+                .set({ step: progressStep, partial: partialToStrings(refs) })
+                .where(and(eq(distributions.id, row.id), eq(distributions.status, "sending"), claimed(row)))
+                .returning();
+              if (saved.length === 0) throw new Error("yuborish progressi saqlanmadi (qator boshqa urinishga o'tgan)");
+            },
+          }
+        : {}),
     };
     const result = await provider.publish({ deps: providerDeps(), account: toConnected(account) }, input);
     await finishSent(row, result, plan.text, title);
@@ -277,14 +333,26 @@ export async function runDueDistributions(now: Date = distNow()): Promise<number
  */
 export async function recoverInterruptedDistributions(now: Date = distNow(), all = false): Promise<number> {
   const cutoff = new Date(now.getTime() - STALE_SENDING_MS);
+  const stale = and(eq(distributions.status, "sending"), all ? undefined : lt(distributions.updatedAt, cutoff));
+  // Instagram karusel/Reel: konteyner bosqichlarida (children/container/poll) uzilish — post hali YARATILMAGAN: qayta rejalanadi
+  // (`partial` saqlanadi, resume o'sha konteynerdan davom etadi). Qolgan hamma holat (publish bosqichi yoki noma'lum) — "tekshirish kerak".
+  const resumed = await db
+    .update(distributions)
+    // `updatedAt` ataylab o'zgartirilmaydi (claim belgisi; qarang `claimed`).
+    .set({ status: "scheduled", nextAttemptAt: null })
+    .where(and(stale, inArray(distributions.step, SAFE_RESUME_STEPS)))
+    .returning();
+  for (const row of resumed) {
+    await recordAuditSafe(SCHEDULER_ACTOR, { action: "distribution.recovered", entityType: "distribution", entityId: row.id, summary: "Yuborish to'xtab qoldi — o'sha konteynerdan qayta uriniladi", meta: { postId: row.postId, provider: row.provider, step: row.step, recovered: true } });
+  }
   const rows = await db
     .update(distributions)
     // `updatedAt` ataylab o'zgartirilmaydi: u shu urinishning claim belgisi (qarang `claimed`).
     .set({ status: "needs_checking", lastErrorKind: "outcome_unknown", lastErrorMessage: RECOVERED_MESSAGE })
-    .where(and(eq(distributions.status, "sending"), all ? undefined : lt(distributions.updatedAt, cutoff)))
+    .where(stale)
     .returning();
   for (const row of rows) {
     await recordAuditSafe(SCHEDULER_ACTOR, { action: "distribution.needs_checking", entityType: "distribution", entityId: row.id, summary: "Yuborish to'xtab qoldi — tekshirish kerak", meta: { postId: row.postId, provider: row.provider, recovered: true } });
   }
-  return rows.length;
+  return rows.length + resumed.length;
 }

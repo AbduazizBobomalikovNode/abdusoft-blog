@@ -27,7 +27,7 @@ import { HostClient, asRecord, str } from "../http.js";
 import { X_PRICE_POST_USD, X_PRICE_POST_WITH_URL_USD } from "../providers/x.js";
 import { GITHUB_HOSTS, contentsUrl, githubHeaders, renderReadmeList } from "../providers/github.js";
 import { truncateTo } from "../text.js";
-import type { DistributionProvider, ImageMeta, PreflightCarouselItem, PreflightInput, PreflightMedia, ProviderId } from "../types.js";
+import type { DistributionProvider, ImageMeta, PreflightCarouselItem, PreflightInput, PreflightMedia, ProviderId, PublishMedia } from "../types.js";
 import { config } from "../../../config.js";
 import { validateImageSubset } from "../../../telegram/channel-versions.js";
 import { headStored } from "../../media/store.js";
@@ -98,6 +98,8 @@ export interface ResolvedPlan {
   media: DistributionMediaPreview | null;
   /** Instagram karusel yoki Reel tanlangan: bitta rasm (`image`) ishlatilmaydi. */
   multiMedia: boolean;
+  /** Yuborish uchun tayyor karusel/Reel (faqat `forSend`da to'liq URL'lar bilan; aks holda ko'rish uchun joy tutuvchilar). */
+  publishMedia: PublishMedia | undefined;
   checks: ChannelCheck[];
   errorCount: number;
   warnCount: number;
@@ -298,14 +300,15 @@ export async function resolvePlan(postId: string, providerId: ProviderId, opts: 
 
   // --- Karusel / Reel (faqat Instagram) ---
   let preflightMedia: PreflightMedia | undefined;
+  let publishMedia: PublishMedia | undefined;
   let mediaItems: DistributionMediaItemPreview[] = [];
   if (multiMedia && options) {
     const m = await prepareInstagramMedia(postId, post, options, { forSend: opts.forSend === true, cache: opts.cache });
     checks.push(...m.checks);
     preflightMedia = m.preflight;
     mediaItems = m.items;
-    // 2-bosqichgacha Instagram provayderi karusel/Reel yubora olmaydi: aniq xato (yuborilmaydi, hech narsa yaratilmaydi).
-    checks.push(check({ id: "dist.media_pending", group: "media", status: "error", title: mediaKind === "images" ? "Karusel" : "Reels", message: "Karusel/Reels yuborish hali ulanmagan (keyingi bosqich) — hozircha faqat ko'rish va tekshirish mumkin" }));
+    if (m.preflight?.kind === "carousel") publishMedia = { kind: "carousel", items: m.preflight.items.map((i) => ({ imageUrl: i.imageUrl, ...(i.alt ? { alt: i.alt } : {}) })) };
+    else if (m.preflight?.kind === "reel") publishMedia = { kind: "reel", videoUrl: m.preflight.videoUrl, ...(m.preflight.cover ? { coverUrl: m.preflight.cover.imageUrl } : {}), shareToFeed: true };
   }
 
   // --- Provayder tekshiruvlari ---
@@ -336,7 +339,7 @@ export async function resolvePlan(postId: string, providerId: ProviderId, opts: 
   const errorCount = checks.filter((c) => c.status === "error").length;
   const warnCount = checks.filter((c) => c.status === "warn").length;
   const media = isGithub ? null : await buildMediaPreview(post, options, imageChoice, image, mediaItems);
-  return { post, provider, providerId, row, account, text, defaultText, edited, imageChoice, linkMode, xThread, xThreadNumbering, options, presetKey: picked.presetKey, variantSource: picked.source, linkAttachment, image, imageUrl, media, multiMedia, checks, errorCount, warnCount };
+  return { post, provider, providerId, row, account, text, defaultText, edited, imageChoice, linkMode, xThread, xThreadNumbering, options, presetKey: picked.presetKey, variantSource: picked.source, linkAttachment, image, imageUrl, media, multiMedia, publishMedia, checks, errorCount, warnCount };
 }
 
 /** Joriy media sozlamasi: tanlangan elementlar, postdagi rasmlar va asosiy video xulosasi (oldindan ko'rish va MCP uchun). */

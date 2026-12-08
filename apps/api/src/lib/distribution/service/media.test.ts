@@ -145,10 +145,8 @@ describe("carousel", () => {
     expect(input.media.items[0]).toMatchObject({ mime: "image/jpeg", width: expect.any(Number), height: expect.any(Number) });
     expect(input.media.items[0]!.imageUrl).toMatch(/^https:\/\/.+\.jpg$/);
     expect(input.image).toBeUndefined();
-    expect(p.canSend).toBe(false);
-    const gate = p.checks.find((c) => c.id === "dist.media_pending");
-    expect(gate?.status).toBe("error");
-    expect(gate?.message).toMatch(/hali ulanmagan/);
+    expect(p.checks.some((c) => c.id === "dist.media_pending")).toBe(false);
+    expect(p.checks.find((c) => c.id === "media.count")?.status).toBe("ok");
   });
 
   it("forSend stores every item next to the others (no stale wipe) and returns public URLs", async () => {
@@ -180,8 +178,8 @@ describe("reel", () => {
     // 1080x1920 (9:16) kesilmaydi (4:5 chegarasiga qaramaydi), faqat uzun tomon 1440 gacha kichrayadi.
     expect(input.media.cover?.mime).toBe("image/jpeg");
     expect(input.media.cover!.width / input.media.cover!.height).toBeCloseTo(9 / 16, 2);
-    expect(p.canSend).toBe(false);
-    expect(p.checks.find((c) => c.id === "dist.media_pending")?.message).toMatch(/hali ulanmagan/);
+    expect(p.checks.some((c) => c.id === "dist.media_pending")).toBe(false);
+    expect(p.checks.find((c) => c.id === "media.duration")?.status).toBe("ok");
     expect(p.image.source).toBe("none");
   });
 

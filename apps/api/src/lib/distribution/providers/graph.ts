@@ -60,6 +60,9 @@ export function graphRefine(deps: ProviderDeps, platform: "Threads" | "Instagram
  */
 export const DEFAULT_POLL_SCHEDULE_MS: readonly number[] = [5_000, 60_000, 60_000, 60_000, 60_000];
 
+/** Reel konteyneri uchun qisqa kutish: darhol, 5 s, 30 s, 60 s; tayyor bo'lmasa `processing` (runner 60 s dan keyin qaytadi). */
+export const REEL_POLL_SCHEDULE_MS: readonly number[] = [5_000, 30_000, 60_000];
+
 export type ContainerState = "ready" | "pending" | "failed";
 
 export async function pollContainer(
