@@ -87,7 +87,7 @@ describe("VIDEO_ENABLED off: nothing changes in any switch state", () => {
     const { startScheduler } = await import("../scheduler.js");
     const jobs = startScheduler();
     // main with distribution on: publish, cleanup, digest, MCP cleanup, distribution tick
-    expect(jobs).toHaveLength(5);
+    expect(jobs).toHaveLength(6); // + uploaded-video sweep
     for (const j of jobs) j.stop();
   });
 });

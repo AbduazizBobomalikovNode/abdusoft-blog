@@ -27,3 +27,18 @@ describe("MainVideoCard", () => {
     expect(render({ ...video, posterUrl: "https://x/p.jpg" }, "https://x/cover.jpg")).toContain('poster="https://x/p.jpg"');
   });
 });
+
+describe("MainVideoCard for an uploaded video", () => {
+  const uploaded: PostMainVideo = { source: "upload", key: "upload-video/2026/12/a.mp4", url: "https://x/u.mp4", posterUrl: null, width: 1920, height: 1080, seconds: 12, mime: "video/mp4" };
+
+  it("hides the video panel button (it is not a render job) but keeps the player and remove", () => {
+    const html = render(uploaded, null);
+    expect(html).not.toContain("Video oynasi");
+    expect(html).toContain("Olib tashlash");
+    expect(html).toContain("main-video-player");
+  });
+
+  it("render videos still show it", () => {
+    expect(render({ ...video, source: "render" }, null)).toContain("Video oynasi");
+  });
+});

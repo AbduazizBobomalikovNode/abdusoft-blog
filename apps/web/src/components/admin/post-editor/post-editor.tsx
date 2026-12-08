@@ -29,6 +29,7 @@ import { useDistributionEnabled } from "../distribution-context";
 import { DistributionDialog } from "./distribution-dialog";
 import { ConflictBanner } from "./conflict-banner";
 import { HistoryDialog } from "./history-dialog";
+import { putWithProgress } from "@/lib/upload-xhr";
 import { VideoPanel, type MainVideoControl } from "./video-panel";
 import { PostEditorHeader, StaffEditorHeader, type EditorMenuActions, type SaveState } from "./post-editor-header";
 import { PostEditorSettings } from "./post-editor-settings";
@@ -562,6 +563,25 @@ function PostEditorInner({
     },
   };
 
+  /**
+   * Egasi o'z MP4'ini yuklaydi: 1) server imzolangan URL beradi, 2) brauzer faylni to'g'ridan-to'g'ri R2'ga `PUT` qiladi (API orqali o'tmaydi),
+   * 3) yakunlash avtosaqlash bilan bir xil token zanjirida (`runTransition`) — server faylni tekshirib, asosiy video qiladi.
+   */
+  async function handleUploadMainVideo(file: File, onProgress: (fraction: number) => void) {
+    try {
+      const started = await adminApi.startMainVideoUpload(post.id, file.size);
+      await putWithProgress({ url: started.putUrl, file, headers: started.headers, onProgress });
+      const result = await engine.runTransition((token) =>
+        adminApi.completeMainVideoUpload(post.id, { uploadToken: started.uploadToken, expectedUpdatedAt: token ?? lastSavedAt ?? post.updatedAt }),
+      );
+      setMainVideoJobId(null);
+      setMainVideo(result.mainVideo);
+      toast.success(result.warnings.includes("not_faststart") ? "Video yuklandi (ogohlantirish: u tez boshlanmaydi — ffmpeg -movflags +faststart bilan qayta saqlash tavsiya etiladi)" : "Video yuklandi");
+    } catch (error) {
+      if (!handledAsConflict(error)) toast.error(errorMessage(error, "Videoni yuklab bo'lmadi"));
+    }
+  }
+
   async function handleRemoveMainVideo() {
     try {
       if (await mainVideoControl.set(null)) toast.success("Asosiy video olib tashlandi");
@@ -659,6 +679,7 @@ function PostEditorInner({
 
   const settingsProps = {
     ...(!isStaff && mainVideo ? { mainVideo, onRemoveMainVideo: handleRemoveMainVideo, onOpenVideo: () => setVideoOpen(true) } : {}),
+    ...(!isStaff && !readOnly ? { onUploadMainVideo: handleUploadMainVideo, onUploadMainVideoError: (message: string) => void toast.error(message) } : {}),
     status,
     publishedAt: post.publishedAt,
     updatedAt: lastSavedAt ?? post.updatedAt,

@@ -242,7 +242,8 @@ describe("scheduler tick", () => {
   it("startScheduler registers the extra job only when the flag is on", async () => {
     const { startScheduler } = await import("../../scheduler.js");
     const jobs = startScheduler();
-    expect(jobs).toHaveLength(4);
+    // publish, cleanup, digest, uploaded-video sweep + the distribution tick (flag on).
+    expect(jobs).toHaveLength(5);
     for (const j of jobs) j.stop();
   });
 });

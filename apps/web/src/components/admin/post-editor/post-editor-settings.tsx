@@ -16,6 +16,7 @@ import { TelegramPlanSummary } from "./telegram-plan-summary";
 import { DistributionPlansSummary } from "./distribution-plans-summary";
 import { CoverImagePicker } from "./cover-image-picker";
 import { MainVideoCard } from "./main-video-card";
+import { MainVideoUpload } from "./main-video-upload";
 import { TagMultiselect } from "./tag-multiselect";
 
 // "Interaktivlik" kartasida ko'rsatiladigan sozlamalar — Telegram bilan bog'liq
@@ -82,6 +83,9 @@ export interface PostEditorSettingsProps {
   mainVideo?: PostMainVideo | null;
   onRemoveMainVideo?: () => void | Promise<void>;
   onOpenVideo?: () => void;
+  /** Egasi o'z MP4 videosini yuklaydi (faqat admin); berilmasa yuklash tugmasi ko'rsatilmaydi. */
+  onUploadMainVideo?: (file: File, onProgress: (fraction: number) => void) => Promise<void>;
+  onUploadMainVideoError?: (message: string) => void;
 }
 
 function SettingsCard({
@@ -171,6 +175,8 @@ export function PostEditorSettings({
   mainVideo = null,
   onRemoveMainVideo,
   onOpenVideo,
+  onUploadMainVideo,
+  onUploadMainVideoError,
 }: PostEditorSettingsProps) {
   const interactivitySwitches = SETTING_SWITCHES.filter((item) => INTERACTIVITY_KEYS.includes(item.key));
   const telegramSwitches = SETTING_SWITCHES.filter((item) => TELEGRAM_SETTING_KEYS.includes(item.key));
@@ -247,6 +253,7 @@ export function PostEditorSettings({
         </div>
 
         {mainVideo && onRemoveMainVideo && onOpenVideo ? <MainVideoCard video={mainVideo} fallbackPosterUrl={coverUrl} onRemove={onRemoveMainVideo} onOpenVideo={onOpenVideo} /> : null}
+        {onUploadMainVideo ? <MainVideoUpload hasVideo={mainVideo !== null} onUpload={onUploadMainVideo} onError={onUploadMainVideoError ?? (() => undefined)} /> : null}
 
         <div className="flex flex-col gap-2" data-editor-field="excerpt">
           <div className="flex items-center justify-between">

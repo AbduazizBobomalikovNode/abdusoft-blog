@@ -24,6 +24,8 @@ export const ADMIN_ROUTE_TOOLS: Readonly<Record<string, readonly string[]>> = {
   "POST /admin/posts/:id/unpublish": ["unpublish_post"],
   "POST /admin/posts/:id/archive": ["archive_post"],
   "POST /admin/posts/:id/schedule": ["schedule_post", "set_channel_plan"],
+  "POST /admin/posts/:id/main-video/upload": ["create_main_video_upload"],
+  "POST /admin/posts/:id/main-video/upload/complete": ["complete_main_video_upload"],
   "GET /admin/posts/:id/revisions": ["list_post_revisions"],
   "GET /admin/posts/:id/revisions/:rid": ["get_post_revision"],
   "POST /admin/posts/:id/revisions/:rid/restore": ["restore_post_revision"],

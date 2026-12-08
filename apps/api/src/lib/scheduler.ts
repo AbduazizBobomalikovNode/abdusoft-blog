@@ -3,6 +3,7 @@ import { lt } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { postViewDedupe } from "../db/schema.js";
 import { publishDuePosts } from "./posts/index.js";
+import { sweepUploadedVideos } from "./posts/main-video-upload.js";
 import { recoverInterruptedChannelSends, runDueChannelSends } from "../telegram/channel-plan.js";
 import { sendDigestNow } from "../telegram/digest.js";
 import { config } from "../config.js";
@@ -63,7 +64,17 @@ export function startScheduler(): Cron[] {
     }
   });
 
-  const jobs = [publishJob, cleanupJob, digestJob];
+  // Egasi yuklagan videolar: hech bir post ishora qilmagan eski obyektlarni o'chirish (har soat; `video/` ostida EMAS, `upload-video/` ostida).
+  const uploadSweepJob = new Cron("23 * * * *", async () => {
+    try {
+      const removed = await sweepUploadedVideos();
+      if (removed > 0) console.log(`Yuklangan video qoldiqlari tozalandi: ${removed} ta obyekt.`);
+    } catch (error: unknown) {
+      console.error("Yuklangan videolarni tozalash xatosi:", error instanceof Error ? error.message : error);
+    }
+  });
+
+  const jobs = [publishJob, cleanupJob, digestJob, uploadSweepJob];
 
   // Claude konnektori (MCP): rozilik olmagan ro'yxatdan o'tgan klientlar va eski refresh token'larni tozalash.
   // Faqat MCP_ENABLED=true bo'lganda ro'yxatga olinadi — o'chiq bo'lsa jadval umuman o'zgarmaydi.

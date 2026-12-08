@@ -12,7 +12,7 @@ export function formatVideoDuration(seconds: number): string {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
-/** Sozlamalar panelidagi "Asosiy video" kartasi: kichik pleyer, davomiylik, "Olib tashlash" va "Video oynasi". */
+/** Sozlamalar panelidagi "Asosiy video" kartasi: kichik pleyer, davomiylik, "Olib tashlash" va "Video oynasi" (egasi yuklagan videoda "Video oynasi" yo'q — u render ishidan emas). */
 export function MainVideoCard({
   video,
   fallbackPosterUrl,
@@ -57,9 +57,11 @@ export function MainVideoCard({
         >
           {removing ? <Loader2 className="size-4 animate-spin" /> : null} Olib tashlash
         </Button>
-        <Button type="button" size="sm" variant="ghost" className="max-md:h-11" data-testid="main-video-card-open" onClick={onOpenVideo}>
-          <Clapperboard className="size-4" /> Video oynasi
-        </Button>
+        {video.source === "upload" ? null : (
+          <Button type="button" size="sm" variant="ghost" className="max-md:h-11" data-testid="main-video-card-open" onClick={onOpenVideo}>
+            <Clapperboard className="size-4" /> Video oynasi
+          </Button>
+        )}
       </div>
     </div>
   );

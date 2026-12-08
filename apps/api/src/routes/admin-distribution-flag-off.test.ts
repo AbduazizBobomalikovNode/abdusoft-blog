@@ -45,7 +45,7 @@ describe("DISTRIBUTION_ENABLED off — no new surface, Telegram unchanged", () =
   it("registers no scheduler job and touches no distribution table", async () => {
     const { startScheduler } = await import("../lib/scheduler.js");
     const jobs = startScheduler();
-    expect(jobs).toHaveLength(3);
+    expect(jobs).toHaveLength(4); // publish, cleanup, digest, uploaded-video sweep
     for (const j of jobs) j.stop();
     for (const table of [s.distributions, s.distributionAccounts, s.distributionOauthStates, s.distributionImages]) {
       expect(await db.select().from(table)).toHaveLength(0);

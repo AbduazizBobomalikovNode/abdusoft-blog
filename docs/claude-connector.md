@@ -149,6 +149,8 @@ Ruxsatlar guruhlangan (**O'qish / Yozish / Chop etish / Xavfli amallar**). `MCP_
 | `preview_channel_post`, `check_channel_post` | `blog:read` | RO | Telegram ko'rinishi va yuborishdan oldingi tekshiruv (hech narsa yuborilmaydi) |
 | `create_post_draft` | `posts:write` | — | Yangi **qoralama** (hech qachon chop etilmaydi). `idempotency_key` |
 | `update_post` | `posts:write` | D, I | Maydonlarni qisman yangilash; tana — Markdown YOKI tuzilmaviy hujjat; `main_video_job_id` — asosiy video (18-bo'lim). Har safar oldin surat |
+| `create_main_video_upload` | `posts:write` + `media:upload` | — | Egasining O'Z MP4 videosi, 1/2: R2'ga `PUT` uchun imzolangan URL, sarlavhalar, token va `curl` misoli; fayl API orqali o'tmaydi ([video.md](video.md)) |
+| `complete_main_video_upload` | `posts:write` + `media:upload` | — | 2/2: yuklangan faylni tekshiradi (HEAD + MP4 tahlili) va asosiy video qiladi; `expected_updated_at` majburiy, takroriy chaqiruv xavfsiz |
 | `submit_post_for_review` | `posts:write` | I | O'z qoralamangizni ko'rib chiqishga yuborish |
 | `restore_post_revision` | `posts:write` | D, I | Saqlangan versiyani qaytarish (hozirgisi avval saqlanadi) |
 | `restore_post_from_trash` | `posts:write` | I | Chiqindidan qaytarish |
