@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { defaultDistributionOptions, type DistributionChoiceDto, type DistributionOptions, type DistributionPresetPreview, type DistributionVersionDto } from "@blog/shared";
+import { defaultDistributionOptions, type DistributionChoiceDto, type DistributionMediaPreview, type DistributionOptions, type DistributionPresetPreview, type DistributionVersionDto } from "@blog/shared";
 import {
-  changeOptions, choiceActionLabel, customVersionName, hasUnsavedManualEdits, hashtagMaxFor, isChosenPreset, isChosenVersion, legacyFromOptions, linkPlacementsFor, optionsEqual,
+  carouselChangeFor, carouselSelection, changeOptions, choiceActionLabel, mediaKindChoices, reelAspectNotice, reelVideoLine, customVersionName, hasUnsavedManualEdits, hashtagMaxFor, isChosenPreset, isChosenVersion, legacyFromOptions, linkPlacementsFor, optionsEqual,
   optionsFromLegacy, placementLabel, presetCardView, variantBody,
 } from "./distribution-variants";
 import { isVersionDirty } from "./distribution-versions";
@@ -175,5 +175,60 @@ describe("version dirty check with options", () => {
   it("falls back to the old fields without options", () => {
     expect(isVersionDirty(ver({ options: null }), { text: "t", imageChoice: "auto", linkMode: null })).toBe(false);
     expect(isVersionDirty(ver({ options: null }), { text: "t", imageChoice: "og", linkMode: null })).toBe(true);
+  });
+});
+
+describe("Instagram media options", () => {
+  const ig = defaultDistributionOptions("instagram");
+  const avail = Array.from({ length: 12 }, (_, i) => ({ url: `https://x.uz/${i}.jpg`, kind: i === 0 ? ("cover" as const) : ("content" as const), alt: null }));
+
+  it("switching to carousel preselects the first 10 images (cover kind kept), video drops items", () => {
+    const c = changeOptions("instagram", ig, { kind: "mediaKind", value: "images", available: avail });
+    expect(c.media).toMatchObject({ kind: "images", layout: "carousel" });
+    expect(c.media.items).toHaveLength(10);
+    expect(c.media.items?.[0]).toEqual({ url: avail[0]!.url, kind: "cover" });
+    const v = changeOptions("instagram", c, { kind: "mediaKind", value: "video" });
+    expect(v.media).toEqual({ kind: "video", source: "auto", layout: "single" });
+    expect(changeOptions("instagram", v, { kind: "mediaKind", value: "none" }).media).toEqual({ kind: "none", source: "auto" });
+    expect(changeOptions("instagram", v, { kind: "mediaKind", value: "image" }).media).toEqual({ kind: "image", source: "auto" });
+  });
+
+  it("carousel without 2 available images has no items yet; other providers ignore media kinds", () => {
+    expect(changeOptions("instagram", ig, { kind: "mediaKind", value: "images", available: avail.slice(0, 1) }).media.items).toBeUndefined();
+    expect(changeOptions("linkedin", defaultDistributionOptions("linkedin"), { kind: "mediaKind", value: "video" }).media.kind).toBe("image");
+  });
+
+  it("mediaImages keeps order, drops duplicates and caps at 10", () => {
+    const c = changeOptions("instagram", ig, { kind: "mediaKind", value: "images", available: avail.slice(0, 2) });
+    const out = changeOptions("instagram", c, carouselChangeFor([...avail.map((a) => a.url), avail[0]!.url], avail));
+    expect(out.media.items).toHaveLength(10);
+    expect(out.media.items?.map((i) => i.url)).toEqual(avail.slice(0, 10).map((a) => a.url));
+    expect(changeOptions("instagram", ig, carouselChangeFor([avail[1]!.url], avail))).toBe(ig);
+  });
+
+  it("carouselSelection falls back to the automatic first 10", () => {
+    const c = changeOptions("instagram", ig, { kind: "mediaKind", value: "images" });
+    const m: DistributionMediaPreview = { kind: "images", layout: "carousel", items: [], available: avail, video: null };
+    expect(carouselSelection(c, { ...m, items: [] })).toHaveLength(10);
+    expect(carouselSelection(ig, m)).toEqual([]);
+  });
+
+  it("mediaKindChoices disables carousel (<2 images) and Reel (no video) with reasons", () => {
+    const base: DistributionMediaPreview = { kind: "image", layout: "single", items: [], available: avail.slice(0, 1), video: null };
+    const ch = mediaKindChoices(base);
+    expect(ch.map((c) => c.disabled)).toEqual([false, false, true, true]);
+    expect(ch[3]!.reason).toMatch(/video/);
+    expect(mediaKindChoices({ ...base, available: avail, video: { url: "u", posterUrl: null, width: 1080, height: 1920, seconds: 5, sizeBytes: null } }).every((c) => !c.disabled)).toBe(true);
+  });
+
+  it("reel video line and 16:9 notice", () => {
+    expect(reelVideoLine({ url: "u", posterUrl: null, width: 1080, height: 1920, seconds: 75, sizeBytes: null })).toBe("1:15 · 1080×1920 (9:16)");
+    expect(reelAspectNotice({ url: "u", posterUrl: null, width: 1920, height: 1080, seconds: 5, sizeBytes: null })).toMatch(/16:9/);
+    expect(reelAspectNotice({ url: "u", posterUrl: null, width: 1080, height: 1920, seconds: 5, sizeBytes: null })).toBeNull();
+  });
+
+  it("legacy state keeps a carousel/video from the base options", () => {
+    const base = changeOptions("instagram", ig, { kind: "mediaKind", value: "video" });
+    expect(optionsFromLegacy("instagram", base, { imageChoice: "auto", linkMode: "text", xThread: false, xThreadNumbering: false }).media.kind).toBe("video");
   });
 });

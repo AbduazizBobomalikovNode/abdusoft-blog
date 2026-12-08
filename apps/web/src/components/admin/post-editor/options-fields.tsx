@@ -1,10 +1,11 @@
 "use client";
 
-import { DISTRIBUTION_IMAGE_CHOICES, mediaToImageChoice, type DistributionOptions, type DistributionProviderId } from "@blog/shared";
+import { DISTRIBUTION_IMAGE_CHOICES, INSTAGRAM_CAROUSEL_AUTO_MAX, INSTAGRAM_CAROUSEL_MIN, mediaToImageChoice, type DistributionMediaPreview, type DistributionOptions, type DistributionProviderId } from "@blog/shared";
 import { Label } from "@/components/ui/label";
 import { IMAGE_CHOICE_LABEL } from "@/lib/distribution-ui";
-import { LENGTH_KEYS, LENGTH_LABEL, changeOptions, hashtagMaxFor, linkPlacementsFor, placementLabel, type OptionsChange } from "@/lib/distribution-variants";
+import { LENGTH_KEYS, LENGTH_LABEL, carouselChangeFor, carouselSelection, changeOptions, hashtagMaxFor, linkPlacementsFor, mediaKindChoices, placementLabel, reelAspectNotice, reelVideoLine, type OptionsChange, type UiMediaKind } from "@/lib/distribution-variants";
 import { cn } from "cn";
+import { ImageOrderPicker } from "./image-order-picker";
 
 const selectClass = "h-9 w-full rounded-md border border-input bg-background px-2 text-sm";
 
@@ -19,12 +20,14 @@ interface Props {
   /** Zanjir bo'laklarining ko'pi bilan soni (matn tahlilidan). */
   threadMaxParts: number;
   onChange: (next: DistributionOptions) => void;
+  /** Serverdagi preview `media` qismi: postdagi rasmlar va asosiy video (Instagram karusel/Reel tanlovi uchun). */
+  media?: DistributionMediaPreview | null;
   /** "Standart" holat: eski shablon matni variant sozlamalaridan (uzunlik, hashtag) HOSIL BO'LMAGAN, shuning uchun ular ko'rsatilmaydi (matn bilan ziddiyat bo'lmasin). */
   legacy?: boolean;
 }
 
 /** Variant sozlamalari: matn uzunligi, havola, hashtag, rasm va (X) zanjir. O'zgarish `onChange` orqali to'liq sozlama sifatida qaytadi. */
-export function OptionsFields({ provider, options, imageSupported, disabled, threadFrozen, threadMaxParts, onChange, legacy = false }: Props) {
+export function OptionsFields({ provider, options, imageSupported, disabled, threadFrozen, threadMaxParts, onChange, media = null, legacy = false }: Props) {
   const apply = (change: OptionsChange) => onChange(changeOptions(provider, options, change));
   const placements = linkPlacementsFor(provider);
   const maxTags = hashtagMaxFor(provider);
@@ -32,6 +35,11 @@ export function OptionsFields({ provider, options, imageSupported, disabled, thr
   const isX = provider === "x";
   const threadOn = options.thread?.enabled === true;
   const threadDisabled = disabled || threadFrozen;
+  const isIg = provider === "instagram";
+  const mediaKind: UiMediaKind = options.media.kind;
+  const mediaChoices = mediaKindChoices(media);
+  const available = media?.available ?? [];
+  const carouselUrls = carouselSelection(options, media);
 
   return (
     <div className="flex flex-col gap-3 rounded-lg border border-border p-3" data-testid="dist-options">
@@ -86,7 +94,41 @@ export function OptionsFields({ provider, options, imageSupported, disabled, thr
       </div>
       )}
 
-      {imageSupported ? (
+      {isIg ? (
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="dist-opt-media" className="text-xs">Media</Label>
+          <select id="dist-opt-media" className={selectClass} value={mediaKind} disabled={disabled} aria-label="Media turi" data-testid="dist-opt-media"
+            onChange={(e) => apply({ kind: "mediaKind", value: e.target.value as UiMediaKind, available })}>
+            {mediaChoices.map((c) => <option key={c.value} value={c.value} disabled={c.disabled} title={c.reason ?? undefined}>{c.label}{c.reason ? ` — ${c.reason}` : ""}</option>)}
+          </select>
+          {mediaKind === "images" ? (
+            <ImageOrderPicker
+              available={available}
+              selected={carouselUrls}
+              max={INSTAGRAM_CAROUSEL_AUTO_MAX}
+              min={INSTAGRAM_CAROUSEL_MIN}
+              disabled={disabled}
+              label="Karusel rasmlari"
+              minMessage={`Karusel uchun kamida ${INSTAGRAM_CAROUSEL_MIN} ta rasm tanlang`}
+              testId="dist-opt-carousel"
+              onChange={(urls) => apply(carouselChangeFor(urls, available))}
+            />
+          ) : null}
+          {mediaKind === "video" ? (
+            media?.video ? (
+              <div className="flex flex-col gap-0.5 text-xs text-muted-foreground" data-testid="dist-opt-reel-info">
+                <span>{reelVideoLine(media.video)}</span>
+                {reelAspectNotice(media.video) ? <span className="text-amber-700 dark:text-amber-300" data-testid="dist-opt-reel-aspect">{reelAspectNotice(media.video)}</span> : null}
+                <span>Reel ayni paytda lentaga ham chiqadi.</span>
+              </div>
+            ) : (
+              <p className="text-xs text-destructive" data-testid="dist-opt-reel-missing">Postda asosiy video yo&apos;q — Reel yuborib bo&apos;lmaydi.</p>
+            )
+          ) : null}
+        </div>
+      ) : null}
+
+      {imageSupported && (!isIg || mediaKind === "image") ? (
         <div className="flex flex-col gap-1.5">
           <Label className="text-xs">Rasm</Label>
           <select className={selectClass} value={image} disabled={disabled} aria-label="Rasm tanlovi" data-testid="dist-opt-image"

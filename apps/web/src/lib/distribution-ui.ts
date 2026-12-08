@@ -61,7 +61,7 @@ export const ERROR_KIND_TEXT: Record<DistributionErrorKindDto, string> = {
   outcome_unknown: "Natija noma'lum — post chiqqan bo'lishi mumkin, platformada tekshiring",
   refresh_ambiguous: "Token yangilash natijasi noma'lum — keyingi urinish ham xato bersa, qayta ulang",
   not_supported: "Bu amal platformada qo'llanmaydi",
-  processing: "Instagram video/karusel hali tayyorlanmoqda — biroz kutib o'zi davom etadi",
+  processing: "Instagram videoni tayyorlamoqda — biroz kutib o'zi davom etadi",
   plan_invalid: "«Saytga chiqqach» rejasi bajarilmadi — post chop etilganda tekshiruv o'tmadi",
   internal: "Kutilmagan xato",
 };

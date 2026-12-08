@@ -335,6 +335,7 @@ function ChannelPanel({ postId, postStatus, channel, item, initialVersions, init
     authorHandle: channel.account?.username ? `@${channel.account.username.replace(/^@/, "")}` : null,
     postUrl: preview?.postUrl ?? "",
     postTitle: preview?.postTitle ?? "",
+    media: provider === "instagram" ? (preview?.media ?? null) : null,
     imageUrl: caps?.image && imageChoice !== "none" && preview?.image.previewUrl && !preview.image.error ? preview.image.previewUrl : null,
     linkMode: provider === "linkedin" ? linkMode : null,
     thread,
@@ -354,8 +355,8 @@ function ChannelPanel({ postId, postStatus, channel, item, initialVersions, init
         </p>
       ) : null}
 
-      {item?.status === "failed" || item?.status === "needs_checking" || (item?.status === "scheduled" && item.attempts > 0) ? (
-        <div className={cn("rounded-lg px-3 py-2 text-sm", TONE_CLASS[item.status === "failed" ? "danger" : "warn"])} data-testid="dist-error">
+      {item?.status === "failed" || item?.status === "needs_checking" || (item?.status === "scheduled" && (item.attempts > 0 || item.lastErrorKind === "processing")) ? (
+        <div className={cn("rounded-lg px-3 py-2 text-sm", TONE_CLASS[item.status === "failed" ? "danger" : item.lastErrorKind === "processing" ? "info" : "warn"])} data-testid="dist-error">
           <p className="font-medium">{own(ERROR_KIND_TEXT, item.lastErrorKind, "Xato")}</p>
           {item.lastErrorMessage ? <p className="mt-0.5 text-xs break-words opacity-90">{item.lastErrorMessage}</p> : null}
           <p className="mt-0.5 text-xs opacity-80">
@@ -413,7 +414,7 @@ function ChannelPanel({ postId, postStatus, channel, item, initialVersions, init
       {/* Sozlamalar (Matn / Havola / Hashtag / Rasm / X zanjiri) */}
       {!isGithub ? (
         <>
-          <OptionsFields provider={provider} options={shownOptions} imageSupported={Boolean(caps?.image)} disabled={!actions.edit || busy} threadFrozen={threadFrozen} threadMaxParts={thread?.maxParts ?? 15} onChange={onOptionsChange} legacy={!sel} />
+          <OptionsFields provider={provider} options={shownOptions} imageSupported={Boolean(caps?.image)} disabled={!actions.edit || busy} threadFrozen={threadFrozen} threadMaxParts={thread?.maxParts ?? 15} onChange={onOptionsChange} media={preview?.media ?? null} legacy={!sel} />
           {threadFrozen ? <p className="text-xs text-amber-700 dark:text-amber-300" data-testid="dist-x-thread-frozen">Zanjirning {item?.threadPosted} ta tvitu allaqachon platformada — matn va rejim o&apos;zgarmaydi, qayta urinish qolgan qismdan davom etadi.</p> : null}
           {caps?.image ? (
             <div className="flex flex-col gap-1">

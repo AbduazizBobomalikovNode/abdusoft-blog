@@ -1,14 +1,19 @@
 import {
   DISTRIBUTION_PLACEMENT_LABELS,
   DISTRIBUTION_VERSION_NAME_MAX,
+  INSTAGRAM_CAROUSEL_AUTO_MAX,
+  INSTAGRAM_CAROUSEL_MIN,
   INSTAGRAM_HASHTAG_LIMIT,
   PROVIDER_LINK_PLACEMENTS,
   defaultDistributionOptions,
   imageChoiceToMedia,
   mediaToImageChoice,
   variantLinkMode,
+  type ChannelPostImageOption,
   type DistributionChoiceDto,
   type DistributionImageChoice,
+  type DistributionMediaPreview,
+  type DistributionMediaVideoPreview,
   type DistributionLength,
   type DistributionLinkMode,
   type DistributionLinkPlacement,
@@ -16,6 +21,8 @@ import {
   type DistributionPresetPreview,
   type DistributionProviderId,
 } from "@blog/shared";
+
+import { formatBytes } from "./video-labels";
 
 /** Ijtimoiy tarmoq paneli: variantlar (presetlar), sozlamalar (`options`) va tanlov uchun sof yordamchilar (React'siz, sinovga qulay). */
 
@@ -42,6 +49,15 @@ export function placementLabel(placement: string): string {
   return Object.prototype.hasOwnProperty.call(DISTRIBUTION_PLACEMENT_LABELS, placement) ? DISTRIBUTION_PLACEMENT_LABELS[placement as DistributionLinkPlacement] : placement;
 }
 
+export type UiMediaKind = "none" | "image" | "images" | "video";
+
+export const UI_MEDIA_KIND_LABEL: Record<UiMediaKind, string> = { none: "Hech narsa", image: "Rasm", images: "Rasmlar (karusel)", video: "Video (Reel)" };
+
+/** Postdagi rasm turi -> karusel elementi turi (`video` bo'lmaydi: rasm sifatida muqova yoki matn ichidagi rasm). */
+function carouselItemKind(kind: ChannelPostImageOption["kind"]): "cover" | "og" | "content" {
+  return kind === "cover" ? "cover" : "content";
+}
+
 export type OptionsChange =
   | { kind: "length"; value: DistributionLength }
   | { kind: "linkInclude"; value: boolean }
@@ -49,7 +65,11 @@ export type OptionsChange =
   | { kind: "hashtags"; value: number }
   | { kind: "threadEnabled"; value: boolean }
   | { kind: "threadNumbering"; value: boolean }
-  | { kind: "image"; value: DistributionImageChoice };
+  | { kind: "image"; value: DistributionImageChoice }
+  /** Instagram: media turi. `images` uchun `available` berilsa, birinchi rasmlar (ko'pi bilan 10) oldindan tanlanadi. */
+  | { kind: "mediaKind"; value: UiMediaKind; available?: readonly ChannelPostImageOption[] }
+  /** Instagram karuseli: tanlangan rasmlar tartib bilan (kerak bo'lsa 10 tagacha kesiladi, takrorlar tashlanadi). */
+  | { kind: "mediaImages"; value: readonly { url: string; kind: "cover" | "og" | "content" }[] };
 
 /** Bitta boshqaruv o'zgarishini sozlamalarga qo'llaydi; natija har doim shu kanal uchun yaroqli (joy, chegara, zanjir faqat X). */
 export function changeOptions(provider: DistributionProviderId, o: DistributionOptions, change: OptionsChange): DistributionOptions {
@@ -78,6 +98,28 @@ export function changeOptions(provider: DistributionProviderId, o: DistributionO
       return { ...o, thread: { enabled: o.thread?.enabled ?? false, numbering: change.value } };
     case "image":
       return { ...o, media: imageChoiceToMedia(change.value) };
+    case "mediaKind": {
+      if (provider !== "instagram") return o;
+      switch (change.value) {
+        case "none":
+          return { ...o, media: { kind: "none", source: "auto" } };
+        case "image":
+          return { ...o, media: { kind: "image", source: o.media.kind === "image" ? o.media.source : "auto" } };
+        case "images": {
+          if (o.media.kind === "images") return o;
+          const items = (change.available ?? []).slice(0, INSTAGRAM_CAROUSEL_AUTO_MAX).map((i) => ({ url: i.url, kind: carouselItemKind(i.kind) }));
+          return { ...o, media: { kind: "images", source: "auto", layout: "carousel", ...(items.length >= INSTAGRAM_CAROUSEL_MIN ? { items } : {}) } };
+        }
+        case "video":
+          return { ...o, media: { kind: "video", source: "auto", layout: "single" } };
+      }
+    }
+    case "mediaImages": {
+      if (provider !== "instagram" || o.media.kind !== "images") return o;
+      const seen = new Set<string>();
+      const items = change.value.filter((i) => (seen.has(i.url) ? false : (seen.add(i.url), true))).slice(0, INSTAGRAM_CAROUSEL_AUTO_MAX).map((i) => ({ url: i.url, kind: i.kind }));
+      return { ...o, media: { ...o.media, items } };
+    }
   }
 }
 
@@ -91,7 +133,8 @@ export interface LegacyEditorState {
 /** Variantsiz (eski) holatda boshqaruvlarda ko'rsatiladigan sozlamalar: provayder standarti + qatorning eski maydonlari. */
 export function optionsFromLegacy(provider: DistributionProviderId, base: DistributionOptions | null, legacy: LegacyEditorState): DistributionOptions {
   const b = base ?? defaultDistributionOptions(provider);
-  let out: DistributionOptions = { ...b, media: imageChoiceToMedia(legacy.imageChoice) };
+  const keepMedia = b.media.kind === "images" || b.media.kind === "video";
+  let out: DistributionOptions = { ...b, media: keepMedia ? b.media : imageChoiceToMedia(legacy.imageChoice) };
   if (provider === "x") out = { ...out, thread: { enabled: legacy.xThread, numbering: legacy.xThreadNumbering } };
   if (provider === "linkedin") {
     out = { ...out, link: legacy.linkMode === "article" ? { include: true, placement: "card" } : { include: true, placement: b.link.placement === "card" || b.link.placement === "none" ? "text" : b.link.placement } };
@@ -191,4 +234,61 @@ export function customVersionName(label: string): string {
 /** Preset tugmasi matni: tanlangan bo'lsa tanlovni olib tashlash, aks holda "Asosiy qilish". */
 export function choiceActionLabel(chosen: boolean): string {
   return chosen ? "Asosiylikni olib tashlash" : "Asosiy qilish";
+}
+
+export interface MediaKindChoice {
+  value: UiMediaKind;
+  label: string;
+  disabled: boolean;
+  /** Tanlab bo'lmasa sababi. */
+  reason: string | null;
+}
+
+/** Instagram media tanlovi: "Hech narsa / Rasm / Rasmlar (karusel) / Video (Reel)". Karusel (>=2 rasm) va Reel (asosiy video) postda bo'lmasa o'chiq, sababi bilan. */
+export function mediaKindChoices(media: DistributionMediaPreview | null): MediaKindChoice[] {
+  const imageCount = media?.available.length ?? 0;
+  const carouselReason = imageCount >= INSTAGRAM_CAROUSEL_MIN ? null : `Postda kamida ${INSTAGRAM_CAROUSEL_MIN} ta rasm kerak (hozir: ${imageCount})`;
+  const reelReason = media?.video ? null : "Postda asosiy video yo'q — avval videoni yuklang";
+  return [
+    { value: "none", label: UI_MEDIA_KIND_LABEL.none, disabled: false, reason: null },
+    { value: "image", label: UI_MEDIA_KIND_LABEL.image, disabled: false, reason: null },
+    { value: "images", label: UI_MEDIA_KIND_LABEL.images, disabled: carouselReason !== null, reason: carouselReason },
+    { value: "video", label: UI_MEDIA_KIND_LABEL.video, disabled: reelReason !== null, reason: reelReason },
+  ];
+}
+
+/** Karuselning haqiqiy tanlangan rasmlari (URL, tartib bilan). `items` yo'q bo'lsa — server avtomatik tanlaydi: postdagi rasmlarning birinchi 10 tasi. */
+export function carouselSelection(o: DistributionOptions, media: DistributionMediaPreview | null): string[] {
+  if (o.media.kind !== "images") return [];
+  if (o.media.items) return o.media.items.map((i) => i.url);
+  return (media?.available ?? []).slice(0, INSTAGRAM_CAROUSEL_AUTO_MAX).map((i) => i.url);
+}
+
+/** Karusel tanlovi uchun `mediaImages` o'zgarishi: URL'lar -> `{url, kind}` (turi postdagi rasmdan). */
+export function carouselChangeFor(urls: readonly string[], available: readonly ChannelPostImageOption[]): Extract<OptionsChange, { kind: "mediaImages" }> {
+  return { kind: "mediaImages", value: urls.map((url) => ({ url, kind: carouselItemKind(available.find((i) => i.url === url)?.kind ?? "content") })) };
+}
+
+function aspectName(w: number, h: number): string {
+  if (!(w > 0) || !(h > 0)) return "";
+  const r = w / h;
+  if (Math.abs(r - 16 / 9) < 0.03) return "16:9";
+  if (Math.abs(r - 9 / 16) < 0.03) return "9:16";
+  if (Math.abs(r - 1) < 0.03) return "1:1";
+  if (Math.abs(r - 4 / 3) < 0.03) return "4:3";
+  if (Math.abs(r - 3 / 4) < 0.03) return "3:4";
+  return r.toFixed(2);
+}
+
+/** Reel videosi qisqacha: "0:42 · 12.3 MB · 1920×1080 (16:9)". */
+export function reelVideoLine(video: DistributionMediaVideoPreview): string {
+  const total = Math.max(0, Math.round(video.seconds));
+  const dur = `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+  const size = video.sizeBytes !== null ? ` · ${formatBytes(video.sizeBytes)}` : "";
+  return `${dur}${size} · ${video.width}×${video.height} (${aspectName(video.width, video.height)})`;
+}
+
+/** Reel 9:16 emas (gorizontal): Instagram kvadrat/yonlarida qora chiziqlar bilan ko'rsatadi — ogohlantirish matni (aks holda `null`). */
+export function reelAspectNotice(video: DistributionMediaVideoPreview): string | null {
+  return video.width > video.height ? "Video gorizontal (16:9): Reelda tepa va pastda qora chiziqlar bilan chiqadi. Vertikal (9:16) video yaxshiroq ko'rinadi." : null;
 }
