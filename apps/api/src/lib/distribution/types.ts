@@ -210,6 +210,8 @@ export interface PublishInput {
   thread?: { parts: readonly string[]; posted: readonly string[]; onProgress?: (postedIds: readonly string[]) => Promise<void> };
   /** Instagram: karusel/Reel (`imageUrl` o'rniga). */
   media?: PublishMedia;
+  /** Instagram: oldingi urinishning oxirgi qayd etilgan bosqichi (`claim` uni tozalashdan OLDIN). `publish` bo'lsa natija noma'lum: eski resume mos kelmasa ham qayta yaratilmaydi. */
+  resumeStep?: PublishStep;
   /**
    * Ko'p bosqichli yuborishda (Instagram karusel/Reel) har bosqichdan keyin chaqiriladi: chaqiruvchi `step` va shu paytgacha TAYYOR narsalarni
    * (`partial`) darhol saqlaydi (qayta ishga tushganda resume uchun).

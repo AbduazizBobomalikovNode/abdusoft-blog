@@ -50,6 +50,10 @@ export interface PartialRefs {
   childIds?: string[];
   /** Instagram: konteyner yaratilgan vaqt (ISO) — Meta konteynerni 24 soat saqlaydi; runner muddatni shundan hisoblaydi. */
   containerCreatedAt?: string;
+  /** Instagram: birinchi child yaratilgan vaqt (ISO) — child'lar 24 soatda eskiradi (konteyner hali yo'q bo'lsa muddat shundan). */
+  childrenCreatedAt?: string;
+  /** Instagram: saqlangan konteyner/child'lar QAYSI kontent uchun yaratilgani (media turi + URL'lar + caption + variant barmoq izi). Mos kelmasa resume tashlanadi. */
+  contentKey?: string;
   /** X: yuklangan media id (tweet yaratilmay qolsa). */
   mediaId?: string;
   /** LinkedIn: yuklangan rasm URN (post yaratilmay qolsa). */

@@ -217,6 +217,8 @@ export type RunOutcome = "skipped" | "sent" | "retry" | "failed" | "needs_checki
  * Hech qachon `outcome_unknown`ni qayta urinmaydi; faqat `transient`/`rate_limited` chegaralangan sonda, kutish bilan.
  */
 export async function runDistribution(id: string, now: Date = distNow()): Promise<RunOutcome> {
+  // `claim` step'ni tozalaydi: oldingi urinishning oxirgi bosqichi (masalan `publish` = natija noma'lum) provayderga shundan OLDIN o'qib beriladi.
+  const [prev] = await db.select({ step: distributions.step }).from(distributions).where(eq(distributions.id, id));
   const row = await claim(id, now);
   if (!row) return "skipped";
   const providerId = row.provider as ProviderId;
@@ -237,10 +239,21 @@ export async function runDistribution(id: string, now: Date = distNow()): Promis
 
     // Yuborish paytida QAYTA tayyorlanadi (rasm saqlashga yoziladi, tekshiruvlar yangilanadi), lekin matn — rejalashtirish
     // paytida ko'rsatilgani (`renderedText`): postning keyingi tahriri yuboriladigan matnni jimgina o'zgartirmaydi.
-    const plan = await resolvePlan(row.postId, providerId, { row, forSend: true, ...(row.renderedText !== null && providerId !== "github" ? { overrides: { text: row.renderedText } } : {}) });
+    // Instagram: konteyner allaqachon yaratilgan bo'lsa, har 60 soniyada qayta tayyorlash paytidagi vaqtinchalik xato (rasm yuklanmadi va h.k.)
+    // qatorni `failed`ga o'tkazmasin: konteyner saqlanadi, 30 daqiqa muddatigacha qayta tekshiriladi (urinish hisoblanmaydi).
+    const holdingContainer = providerId === "instagram" && row.partial?.containerId ? partialFromStrings(row.partial) : null;
+    const hold = (message: string) => new DistributionError({ kind: "processing", step: "poll", partial: holdingContainer!, message });
+    let plan: Awaited<ReturnType<typeof resolvePlan>>;
+    try {
+      plan = await resolvePlan(row.postId, providerId, { row, forSend: true, ...(row.renderedText !== null && providerId !== "github" ? { overrides: { text: row.renderedText } } : {}) });
+    } catch (e) {
+      if (holdingContainer) throw hold("Instagram: media qayta tayyorlanmadi — mavjud konteyner bilan keyinroq davom etiladi");
+      throw e;
+    }
     if (!plan) throw new DistributionError({ kind: "validation_rejected", message: "Post topilmadi" });
     if (plan.errorCount > 0) {
       const first = plan.checks.filter((c) => c.status === "error").map((c) => c.message).slice(0, 3).join("; ");
+      if (holdingContainer) throw hold(`Instagram: tekshiruv vaqtincha o'tmadi (${first}) — mavjud konteyner bilan keyinroq davom etiladi`);
       throw new DistributionError({ kind: "validation_rejected", message: `Tekshiruv o'tmadi: ${first}` });
     }
 
@@ -279,6 +292,7 @@ export async function runDistribution(id: string, now: Date = distNow()): Promis
       ...(row.partial && Object.keys(row.partial).length > 0 ? { resume: partialFromStrings(row.partial) } : {}),
       ...(thread ? { thread } : {}),
       ...(providerId === "instagram" && plan.publishMedia ? { media: plan.publishMedia } : {}),
+      ...(providerId === "instagram" && prev?.step ? { resumeStep: prev.step as PublishStep } : {}),
       ...(providerId === "instagram"
         ? {
             // Har bosqichdan keyin darhol saqlanadi (step + partial). `updatedAt` O'ZGARTIRILMAYDI: u shu urinishning claim belgisi (`claimed`).
@@ -334,13 +348,13 @@ export async function runDueDistributions(now: Date = distNow()): Promise<number
 export async function recoverInterruptedDistributions(now: Date = distNow(), all = false): Promise<number> {
   const cutoff = new Date(now.getTime() - STALE_SENDING_MS);
   const stale = and(eq(distributions.status, "sending"), all ? undefined : lt(distributions.updatedAt, cutoff));
-  // Instagram karusel/Reel: konteyner bosqichlarida (children/container/poll) uzilish — post hali YARATILMAGAN: qayta rejalanadi
+  // Faqat Instagram (eski deploydan qolgan `poll`/`container` bosqichli boshqa provayder qatorlari oldingi xatti-harakatda qoladi: "tekshirish kerak"). Instagram karusel/Reel: konteyner bosqichlarida (children/container/poll) uzilish — post hali YARATILMAGAN: qayta rejalanadi
   // (`partial` saqlanadi, resume o'sha konteynerdan davom etadi). Qolgan hamma holat (publish bosqichi yoki noma'lum) — "tekshirish kerak".
   const resumed = await db
     .update(distributions)
     // `updatedAt` ataylab o'zgartirilmaydi (claim belgisi; qarang `claimed`).
     .set({ status: "scheduled", nextAttemptAt: null })
-    .where(and(stale, inArray(distributions.step, SAFE_RESUME_STEPS)))
+    .where(and(stale, eq(distributions.provider, "instagram"), inArray(distributions.step, SAFE_RESUME_STEPS)))
     .returning();
   for (const row of resumed) {
     await recordAuditSafe(SCHEDULER_ACTOR, { action: "distribution.recovered", entityType: "distribution", entityId: row.id, summary: "Yuborish to'xtab qoldi — o'sha konteynerdan qayta uriniladi", meta: { postId: row.postId, provider: row.provider, step: row.step, recovered: true } });

@@ -95,6 +95,18 @@ export function draftFields(input: DraftInput): Partial<typeof distributions.$in
   return f;
 }
 
+const CONTENT_COLUMNS = ["text", "imageChoice", "options", "presetKey", "linkMode"] as const;
+
+/**
+ * Kontent (matn/variant/rasm tanlovi) HAQIQATAN o'zgarsa, oldingi urinishdan qolgan `step`/`partial` (Instagram konteyner/child id'lari)
+ * tozalanadi: ular eski kontentni ko'taradi, Instagram'da esa o'chirish yo'q. O'zgarishsiz qayta urinishda saqlanadi (resume).
+ * Asosiy himoya — provayderdagi `contentKey` barmoq izi; bu yerda qo'shimcha qatlam.
+ */
+function staleProgressReset(row: DistributionRow, fields: Partial<typeof distributions.$inferInsert>): { step: null; partial: null } | Record<string, never> {
+  const changed = CONTENT_COLUMNS.some((k) => k in fields && JSON.stringify(fields[k] ?? null) !== JSON.stringify(row[k] ?? null));
+  return changed ? { step: null, partial: null } : {};
+}
+
 /** Faol qatorni topadi yoki yaratadi (unique indeks bir vaqtdagi ikki yaratishni to'xtatadi). */
 export async function ensureActiveRow(actor: Actor, postId: string, provider: ProviderId): Promise<DistributionRow> {
   const existing = await getActiveDistribution(postId, provider);
@@ -156,7 +168,7 @@ export async function saveDraft(actor: Actor, postId: string, provider: Provider
   }
   const [updated] = await db
     .update(distributions)
-    .set({ ...variant.fields, ...draftFields(input), ...frozen, updatedAt: distNow() })
+    .set({ ...variant.fields, ...draftFields(input), ...frozen, ...staleProgressReset(row, { ...variant.fields, ...draftFields(input) }), updatedAt: distNow() })
     .where(and(eq(distributions.id, row.id), inArray(distributions.status, ["draft", "failed", "scheduled"])))
     .returning();
   if (!updated) return fail("conflict", "Holat o'zgargan — qayta urinib ko'ring");
@@ -236,6 +248,7 @@ async function queue(
       ...variant.fields,
       ...planVariant,
       ...draftFields(input),
+      ...staleProgressReset(row, { ...variant.fields, ...planVariant, ...draftFields(input) }),
       versionId,
       // Qo'lda yuborish/rejalashtirish "saytga chiqqach" rejasini almashtiradi (reja bilan birga ikki marta yuborilmaydi).
       planDelayMinutes: null,

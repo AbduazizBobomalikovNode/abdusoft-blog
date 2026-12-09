@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ChannelCheck } from "@blog/shared";
 import { DistributionError, notSupported, type PartialRefs, type PublishStep } from "../errors.js";
 import { asRecord, HostClient, str, type ProviderDeps } from "../http.js";
@@ -54,6 +55,27 @@ export const INSTAGRAM_REASON = {
 
 /** Meta id'lari URL yo'liga qo'yiladi: faqat raqamlar, chegaralangan uzunlik (yo'l/so'rov belgilari kirib kelmasin). */
 export const GRAPH_ID_RE = /^\d{1,32}$/;
+/** Konteyner/child'lar Meta'da 24 soat saqlanadi; shundan biroz oldin ularga ishonmaymiz. */
+const RESUME_MAX_AGE_MS = 23 * 60 * 60 * 1000;
+
+/** Chop etiladigan kontent barmoq izi: media turi + tartibli URL'lar + alt + yakuniy caption + (Reel) muqova/share_to_feed. */
+export function contentKeyOf(input: PublishInput): string {
+  const m = input.media;
+  const material =
+    m?.kind === "carousel"
+      ? { k: "carousel", items: m.items.map((i) => [i.imageUrl, i.alt ?? ""]), text: input.text }
+      : m?.kind === "reel"
+        ? { k: "reel", video: m.videoUrl, cover: m.coverUrl ?? null, feed: m.shareToFeed, text: input.text }
+        : { k: "image", url: input.imageUrl ?? null, alt: input.image?.alt ?? "", text: input.text };
+  return createHash("sha256").update(JSON.stringify(material)).digest("hex").slice(0, 32);
+}
+
+function resumeIsUsable(resume: PartialRefs, key: string, now: Date): boolean {
+  if (resume.contentKey !== key) return false; // kalitsiz (eski) yozuv ham tashlanadi: eski kontent chiqib ketishidan xavfsizroq
+  const born = Date.parse(resume.containerCreatedAt ?? resume.childrenCreatedAt ?? "");
+  return !(Number.isFinite(born) && now.getTime() - born > RESUME_MAX_AGE_MS);
+}
+
 export const isGraphId = (v: unknown): v is string => typeof v === "string" && GRAPH_ID_RE.test(v);
 /** Caption <= 2200 belgi, <= 20 @mention (media reference). Sanash birligi UNVERIFIED -> code point. */
 export const INSTAGRAM_CAPTION_MAX = 2200;
@@ -196,6 +218,9 @@ export function createInstagramProvider(options: InstagramOptions = {}): Distrib
     ref: ReturnType<typeof graphRefine>;
     input: PublishInput;
     resumeId: string | undefined;
+    /** Joriy kontent barmoq izi va (mos kelsa) saqlangan resume. */
+    key: string;
+    resume: PartialRefs | undefined;
   }
   const form = { "Content-Type": "application/x-www-form-urlencoded" };
 
@@ -216,6 +241,8 @@ export function createInstagramProvider(options: InstagramOptions = {}): Distrib
    * bo'lsak) -> `outcome_unknown`.
    */
   async function waitReady(run: Run, containerId: string, partial: PartialRefs, sched: readonly number[]): Promise<void> {
+    // Har yo'lda (resume ham) kutish boshida bosqich yoziladi: kutish paytida qayta ishga tushish `poll` sifatida tiklanadi.
+    await run.input.onProgress?.("poll", partial);
     const state = await pollContainer(
       run.deps,
       async (): Promise<ContainerState> => {
@@ -224,8 +251,8 @@ export function createInstagramProvider(options: InstagramOptions = {}): Distrib
         if (code === "FINISHED") return "ready";
         const detail = str(j.status);
         if (code === "ERROR") {
-          const keep = partial.childIds ? { childIds: partial.childIds } : {};
-          throw new DistributionError({ kind: "validation_rejected", step: "poll", partial: keep, platformMessage: detail, message: `Instagram konteyner holati: ERROR${detail ? ` (${detail})` : ""}` });
+          // ERROR: konteyner ham, child'lar ham yaroqsiz (qayta urinish hammasini YANGIDAN yaratadi) — bo'sh partial.
+          throw new DistributionError({ kind: "validation_rejected", step: "poll", partial: {}, platformMessage: detail, message: `Instagram konteyner holati: ERROR${detail ? ` (${detail})` : ""}` });
         }
         if (code === "EXPIRED") throw new DistributionError({ kind: "validation_rejected", step: "poll", partial: {}, message: "Instagram konteyneri eskirgan (EXPIRED, 24 soat) — qayta urinish yangi konteyner yaratadi" });
         if (code === "PUBLISHED") throw new DistributionError({ kind: "outcome_unknown", step: "poll", partial, message: "Instagram konteyneri allaqachon chop etilgan — qayta urinmang, profilni tekshiring" });
@@ -267,8 +294,12 @@ export function createInstagramProvider(options: InstagramOptions = {}): Distrib
     if (!input.imageUrl && !resumeId) throw new DistributionError({ kind: "validation_rejected", message: "Instagram uchun ommaviy rasm URL kerak" });
     const imageUrl = input.imageUrl ? assertPublicHttpsUrl(input.imageUrl, "Rasm URL") : undefined;
     let containerId = resumeId;
-    if (!containerId) containerId = await createContainer(run, buildInstagramContainerParams({ imageUrl: imageUrl as string, caption: input.text, alt: input.image?.alt, accessToken: token }), "container");
-    const partial = { containerId };
+    let createdAt = run.resume?.containerCreatedAt;
+    if (!containerId) {
+      createdAt = nowOf(deps).toISOString();
+      containerId = await createContainer(run, buildInstagramContainerParams({ imageUrl: imageUrl as string, caption: input.text, alt: input.image?.alt, accessToken: token }), "container");
+    }
+    const partial: PartialRefs = { containerId, ...(createdAt ? { containerCreatedAt: createdAt } : {}), contentKey: run.key };
     await input.onProgress?.("container", partial);
     const cid = containerId;
     const state = await pollContainer(
@@ -277,61 +308,76 @@ export function createInstagramProvider(options: InstagramOptions = {}): Distrib
         const j = await getJson(http, deps, graphUrl(cid, { fields: "status_code", access_token: token }));
         const code = str(j.status_code);
         if (code === "FINISHED") return "ready";
-        if (code === "ERROR" || code === "EXPIRED") throw new DistributionError({ kind: "validation_rejected", message: `Instagram konteyner holati: ${code}` });
+        // ERROR/EXPIRED: konteyner yaroqsiz — bo'sh partial saqlangan id'ni o'chiradi (qayta urinish yangisini yaratadi).
+        if (code === "ERROR" || code === "EXPIRED") throw new DistributionError({ kind: "validation_rejected", partial: {}, message: `Instagram konteyner holati: ${code}` });
         if (code === "PUBLISHED") throw new DistributionError({ kind: "outcome_unknown", message: "Instagram konteyneri allaqachon chop etilgan — qayta urinmang" });
         return "pending";
       },
       schedule,
     ).catch((e: unknown) => {
-      throw e instanceof DistributionError ? e.with({ step: "poll", partial }) : e;
+      throw e instanceof DistributionError ? e.with({ step: "poll", ...(e.partial === undefined ? { partial } : {}) }) : e;
     });
     if (state !== "ready") throw new DistributionError({ kind: "transient", step: "poll", partial, message: `Instagram konteyneri tayyor bo'lmadi (kutish tugadi); resume.containerId=${containerId} bilan davom eting` });
     return finalize(run, containerId, partial);
   }
 
   async function publishCarousel(run: Run, items: readonly { imageUrl: string; alt?: string }[]): Promise<PublishResult> {
-    const { input, resumeId } = run;
+    const { input, resumeId, resume, key } = run;
     const childIds: string[] = [];
-    for (const id of input.resume?.childIds ?? []) {
+    for (const id of resume?.childIds ?? []) {
       if (!isGraphId(id)) throw new DistributionError({ kind: "validation_rejected", step: "children", message: "Instagram child id'si noto'g'ri shaklda — so'rov yuborilmadi" });
       childIds.push(id);
     }
     let containerId = resumeId;
-    let createdAt = input.resume?.containerCreatedAt;
+    let createdAt = resume?.containerCreatedAt;
+    let childrenAt = resume?.childrenCreatedAt;
     if (!containerId) {
       if (items.length < INSTAGRAM_CAROUSEL_MIN || items.length > INSTAGRAM_CAROUSEL_MAX) throw new DistributionError({ kind: "validation_rejected", step: "children", message: `Instagram karuseli ${INSTAGRAM_CAROUSEL_MIN}–${INSTAGRAM_CAROUSEL_MAX} ta elementdan iborat bo'lishi kerak` });
       const urls = items.map((it, i) => assertPublicHttpsUrl(it.imageUrl, `Karusel ${i + 1}-rasm URL`));
+      const refs = (ids: string[]): PartialRefs => (ids.length === 0 ? {} : { childIds: ids, ...(childrenAt ? { childrenCreatedAt: childrenAt } : {}), contentKey: key });
       // Faqat yaratilmagan elementlar uchun child: avvalgi urinishda yaratilganlar (childIds) qayta ishlatiladi.
       for (let i = childIds.length; i < items.length; i++) {
         const alt = items[i]!.alt;
         const params: Record<string, string> = { image_url: urls[i]!, is_carousel_item: "true", ...(alt ? { alt_text: alt.slice(0, 1000) } : {}) };
-        childIds[i] = await createContainer(run, params, "children", { childIds: [...childIds] });
-        await input.onProgress?.("children", { childIds: [...childIds] });
+        childIds[i] = await createContainer(run, params, "children", refs([...childIds]));
+        childrenAt ??= nowOf(run.deps).toISOString();
+        await input.onProgress?.("children", refs([...childIds]));
       }
       const kids = childIds.slice(0, items.length);
-      createdAt = run.deps.now?.().toISOString() ?? new Date().toISOString();
-      const pre: PartialRefs = { childIds: kids };
-      containerId = await createContainer(run, { media_type: "CAROUSEL", children: kids.join(","), caption: input.text }, "container", pre);
-      const partial: PartialRefs = { childIds: kids, containerId, containerCreatedAt: createdAt };
+      createdAt = nowOf(run.deps).toISOString();
+      try {
+        containerId = await createContainer(run, { media_type: "CAROUSEL", children: kids.join(","), caption: input.text }, "container", refs(kids));
+      } catch (e) {
+        // 4xx: Meta bu child'lar bilan ota konteynerni rad etdi — ularni saqlash karuselni abadiy tiqilib qoldiradi (24 soatdan keyin eskiradi): bo'sh partial.
+        if (e instanceof DistributionError && e.status !== undefined && e.status >= 400 && e.status < 500 && e.kind !== "rate_limited" && e.kind !== "auth_expired") throw e.with({ partial: {} });
+        throw e;
+      }
+      const partial: PartialRefs = { ...refs(kids), containerId, containerCreatedAt: createdAt };
       await input.onProgress?.("container", partial);
     }
-    const partial: PartialRefs = { ...(childIds.length ? { childIds: childIds.slice(0, items.length || childIds.length) } : {}), containerId, ...(createdAt ? { containerCreatedAt: createdAt } : {}) };
+    const partial: PartialRefs = {
+      ...(childIds.length ? { childIds: childIds.slice(0, items.length || childIds.length) } : {}),
+      containerId,
+      ...(createdAt ? { containerCreatedAt: createdAt } : {}),
+      ...(childrenAt ? { childrenCreatedAt: childrenAt } : {}),
+      contentKey: key,
+    };
     await waitReady(run, containerId, partial, schedule);
     return finalize(run, containerId, partial);
   }
 
   async function publishReel(run: Run, media: Extract<PublishMedia, { kind: "reel" }>): Promise<PublishResult> {
-    const { input, resumeId } = run;
+    const { input, resumeId, resume, key } = run;
     let containerId = resumeId;
-    let createdAt = input.resume?.containerCreatedAt;
+    let createdAt = resume?.containerCreatedAt;
     if (!containerId) {
       const videoUrl = assertPublicHttpsUrl(media.videoUrl, "Video URL");
       const coverUrl = media.coverUrl ? assertPublicHttpsUrl(media.coverUrl, "Muqova URL") : undefined;
       createdAt = run.deps.now?.().toISOString() ?? new Date().toISOString();
       containerId = await createContainer(run, { media_type: "REELS", video_url: videoUrl, caption: input.text, share_to_feed: "true", ...(coverUrl ? { cover_url: coverUrl } : {}) }, "container");
-      await input.onProgress?.("container", { containerId, containerCreatedAt: createdAt });
+      await input.onProgress?.("container", { containerId, containerCreatedAt: createdAt, contentKey: key });
     }
-    const partial: PartialRefs = { containerId, ...(createdAt ? { containerCreatedAt: createdAt } : {}) };
+    const partial: PartialRefs = { containerId, ...(createdAt ? { containerCreatedAt: createdAt } : {}), contentKey: key };
     await waitReady(run, containerId, partial, reelSchedule);
     return finalize(run, containerId, partial);
   }
@@ -469,9 +515,17 @@ export function createInstagramProvider(options: InstagramOptions = {}): Distrib
       const { deps, account } = ctx;
       const token = account.accessToken;
       assertPublicHttpsUrl(input.post.url, "Maqola havolasi");
-      const resumeId = input.resume?.containerId;
+      const key = contentKeyOf(input);
+      let resume = input.resume;
+      if (resume && (resume.containerId || resume.childIds?.length) && !resumeIsUsable(resume, key, nowOf(deps))) {
+        // Saqlangan konteyner/child'lar boshqa (yoki noma'lum) kontent uchun yoki eskirgan: ishlatilmaydi. Instagram'da o'chirish yo'q, shuning
+        // uchun eski kontentni chop etib yuborishdan ko'ra YANGIDAN yaratiladi. `publish` bosqichidan keyin esa natija noma'lum — qayta yaratilmaydi.
+        if (input.resumeStep === "publish") throw new DistributionError({ kind: "outcome_unknown", step: "publish", partial: resume, message: "Instagram: oldingi yuborish natijasi noma'lum va kontent o'zgargan — profilni tekshiring, qayta yaratilmadi" });
+        resume = undefined;
+      }
+      const resumeId = resume?.containerId;
       if (resumeId !== undefined && !isGraphId(resumeId)) throw new DistributionError({ kind: "validation_rejected", step: "container", message: "Instagram konteyner id'si noto'g'ri shaklda — so'rov yuborilmadi" });
-      const run: Run = { deps, account, token, http: new HostClient(deps, INSTAGRAM_HOSTS, [token]), ref: graphRefine(deps, "Instagram"), input, resumeId };
+      const run: Run = { deps, account, token, http: new HostClient(deps, INSTAGRAM_HOSTS, [token]), ref: graphRefine(deps, "Instagram"), input, resumeId, key, resume };
       if (input.media?.kind === "carousel") return publishCarousel(run, input.media.items);
       if (input.media?.kind === "reel") return publishReel(run, input.media);
       return publishSingle(run);

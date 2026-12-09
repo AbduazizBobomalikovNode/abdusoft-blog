@@ -192,7 +192,7 @@ describe("processing (Reel IN_PROGRESS)", () => {
 });
 
 describe("progress safety and recovery", () => {
-  it("onProgress does not touch updatedAt; a lost claim stops the run and nothing is overwritten", async () => {
+  it("onProgress does not touch updatedAt; a lost claim stops the run and nothing is overwritten (row stays sending)", async () => {
     meta();
     const id = await queue("reel");
     const before = await rowOf(id);
@@ -205,10 +205,11 @@ describe("progress safety and recovery", () => {
       }
       return undefined;
     });
-    expect(await runner.runDistribution(id, now())).toBe("failed");
+    await runner.runDistribution(id, now());
     const row = await rowOf(id);
-    // Eski urinishning kech natijasi yangi urinishni bosib ketmadi: qator `sending`da qoldi, step/partial yozilmadi.
-    expect(row).toMatchObject({ status: "sending", step: null, partial: null });
+    // Eski urinishning kech natijasi yangi urinishni bosib ketmadi: qator `sending`da qoldi (`failed`ga o'tmadi), step/partial yozilmadi,
+    // xato yozuvi ham yo'q. (Qaytgan RunOutcome qatorning holati emas, shuning uchun u tekshirilmaydi.)
+    expect(row).toMatchObject({ status: "sending", step: null, partial: null, lastErrorKind: null });
     expect(row.updatedAt.getTime()).toBe(T0 + 5_000);
     expect(before.status).toBe("scheduled");
   });
@@ -220,7 +221,7 @@ describe("progress safety and recovery", () => {
       if (c.method === "GET" && /\/70\d\d$/.test(c.path) && !seen) {
         const [r] = await db.select().from(s.distributions);
         seen = r!.updatedAt;
-        expect(r).toMatchObject({ status: "sending", step: "container", partial: { containerId: "7001" } });
+        expect(r).toMatchObject({ status: "sending", step: "poll", partial: { containerId: "7001" } });
       }
       return undefined;
     });
@@ -231,23 +232,183 @@ describe("progress safety and recovery", () => {
     void id;
   });
 
-  const stale = async (step: string | null) => {
-    const post = await fx.insertPost();
-    const [d] = await db.insert(s.distributions).values({ postId: post.id, provider: "instagram", status: "sending", step, partial: { containerId: "7001" }, updatedAt: new Date(T0 - 25 * 60_000) }).returning();
-    return d!.id;
+  /** Haqiqiy kod yo'li: so'rov uchish paytida (deploy kesishuvi kabi) jarayon to'xtaydi — `step`ni runner'ning o'zi yozgan. */
+  const interruptedAt = async (when: (c: { path: string; method: string; body?: unknown }) => boolean, kind: "carousel" | "reel", status = "IN_PROGRESS") => {
+    meta({ status: () => status });
+    let flipped = 0;
+    let snap: typeof s.distributions.$inferSelect | undefined;
+    mock.use(async (c) => {
+      if (!flipped && when(c as never)) {
+        flipped = await runner.recoverInterruptedDistributions(now(), true);
+        snap = (await db.select().from(s.distributions))[0];
+      }
+      return undefined;
+    });
+    const id = await queue(kind);
+    await runner.runDistribution(id, now());
+    expect(flipped).toBe(1);
+    return snap!; // qatorning tiklashdan KEYINGI holati (eski urinishning kech natijasi alohida mavzu)
   };
 
-  it("stale sending: children/container/poll -> scheduled (partial kept); publish or unknown -> needs_checking", async () => {
-    const ids = { children: await stale("children"), container: await stale("container"), poll: await stale("poll"), publish: await stale("publish"), unknown: await stale(null) };
-    const fresh = await (async () => {
-      const post = await fx.insertPost();
-      const [d] = await db.insert(s.distributions).values({ postId: post.id, provider: "instagram", status: "sending", step: "poll", updatedAt: new Date(T0 - 60_000) }).returning();
-      return d!.id;
-    })();
-    expect(await runner.recoverInterruptedDistributions(now())).toBe(5);
-    for (const k of ["children", "container", "poll"] as const) expect(await rowOf(ids[k])).toMatchObject({ status: "scheduled", partial: { containerId: "7001" } });
-    for (const k of ["publish", "unknown"] as const) expect(await rowOf(ids[k])).toMatchObject({ status: "needs_checking", lastErrorKind: "outcome_unknown" });
-    expect((await rowOf(fresh)).status).toBe("sending");
+  it("restart while children/container/poll was the LAST step the runner wrote -> scheduled with partial kept; at publish -> needs_checking", async () => {
+    const poll = await interruptedAt((c) => c.method === "GET" && /\/70\d\d$/.test(c.path), "reel");
+    expect(poll).toMatchObject({ status: "scheduled", step: "poll", partial: { containerId: "7001" } });
+    await fx.clearAll();
+    await fx.insertAccount("instagram", now());
+    mock.reset();
+    let n = 0;
+    const children = await interruptedAt((c) => c.method === "POST" && c.path === `${GRAPH}/IG1/media` && ++n === 2, "carousel");
+    expect(children).toMatchObject({ status: "scheduled", step: "children", partial: { childIds: "7001" } });
+    await fx.clearAll();
+    await fx.insertAccount("instagram", now());
+    mock.reset();
+    const publish = await interruptedAt((c) => c.path === `${GRAPH}/IG1/media_publish`, "reel", "FINISHED");
+    expect(publish).toMatchObject({ status: "needs_checking", lastErrorKind: "outcome_unknown" });
+  });
+
+  it("a fresh sending row and a sending row with no step are handled safely (fresh untouched; stale unknown -> needs_checking)", async () => {
+    const post = await fx.insertPost();
+    const [fresh] = await db.insert(s.distributions).values({ postId: post.id, provider: "instagram", status: "sending", step: "poll", updatedAt: new Date(T0 - 60_000) }).returning();
+    const post2 = await fx.insertPost();
+    const [unknown] = await db.insert(s.distributions).values({ postId: post2.id, provider: "instagram", status: "sending", step: null, updatedAt: new Date(T0 - 25 * 60_000) }).returning();
+    expect(await runner.recoverInterruptedDistributions(now())).toBe(1);
+    expect((await rowOf(fresh!.id)).status).toBe("sending");
+    expect(await rowOf(unknown!.id)).toMatchObject({ status: "needs_checking" });
+  });
+
+  it("a non-Instagram row carrying an old poll/container step (written before the Instagram-only rule) still goes to needs_checking", async () => {
+    const post = await fx.insertPost();
+    const [d] = await db.insert(s.distributions).values({ postId: post.id, provider: "threads", status: "sending", step: "poll", partial: { containerId: "9001" }, updatedAt: new Date(T0 - 25 * 60_000) }).returning();
+    expect(await runner.recoverInterruptedDistributions(now())).toBe(1);
+    expect(await rowOf(d!.id)).toMatchObject({ status: "needs_checking", lastErrorKind: "outcome_unknown" });
+  });
+});
+
+describe("stale container safety (Instagram cannot delete)", () => {
+  /** Eski `meta()` hisoblagichi davom etadi (yangi id'lar 7005+); faqat holat FINISHED bo'ladi. */
+  const finished = () => mock.use((c) => (c.method === "GET" && /^\/v27\.0\/70\d\d$/.test(c.path) ? new Response(JSON.stringify({ id: "x", status_code: "FINISHED" }), { status: 200, headers: { "content-type": "application/json" } }) : undefined));
+  const form = (c: { body?: unknown }) => Object.fromEntries(new URLSearchParams(String(c.body)));
+  /** Karuselni 30 daqiqalik muddatda `failed` qiladi (konteyner 7004, child'lar 7001-7003 saqlanadi). */
+  async function failedCarousel() {
+    const m = meta({ status: () => "IN_PROGRESS" });
+    const id = await queue("carousel");
+    expect(await runner.runDistribution(id, now())).toBe("retry");
+    nowMs += 31 * 60_000;
+    expect(await runner.runDistribution(id, now())).toBe("failed");
+    expect(await rowOf(id)).toMatchObject({ status: "failed", partial: { containerId: "7004", childIds: "7001,7002,7003" } });
+    return { id, m };
+  }
+
+  it("caption changed behind the saved container (resume would publish the OLD caption) -> the retry builds NEW children + container with the new caption", async () => {
+    const { id } = await failedCarousel();
+    await db.update(s.distributions).set({ text: "Yangi caption" }).where(eq(s.distributions.id, id)); // saveDraft'ni chetlab: faqat barmoq izi himoyasi
+    const r = await actions.retry(A(), id);
+    if (!r.ok) throw new Error(r.error.message);
+    mock.calls.length = 0;
+    finished();
+    expect(await runner.runDistribution(id, now())).toBe("sent");
+    const forms = mediaPosts().map(form);
+    expect(forms).toHaveLength(4);
+    expect(forms[3]).toMatchObject({ media_type: "CAROUSEL", caption: "Yangi caption" });
+    expect(String(mock.calls.find((c) => c.url.endsWith("/IG1/media_publish"))!.body)).toContain("creation_id=7008");
+  });
+
+  it("carousel switched to a reel behind the saved container -> the old carousel is NOT published; a reel container is created", async () => {
+    const { id } = await failedCarousel();
+    const [row] = await db.select().from(s.distributions).where(eq(s.distributions.id, id));
+    await db.update(s.posts).set({ mainVideo: VIDEO } as never).where(eq(s.posts.id, row!.postId)).catch(() => undefined);
+    const reel = (await import("@blog/shared")).findDistributionPreset("instagram", "reel");
+    await db.update(s.distributions).set({ presetKey: "reel", options: reel!.options as never }).where(eq(s.distributions.id, id));
+    const r = await actions.retry(A(), id);
+    if (!r.ok) throw new Error(r.error.message);
+    mock.calls.length = 0;
+    finished();
+    await runner.runDistribution(id, now());
+    expect(mediaPosts().map(form).some((f) => f.media_type === "REELS")).toBe(true);
+    expect(String(mock.calls.find((c) => c.url.endsWith("/IG1/media_publish"))?.body ?? "")).not.toContain("creation_id=7004");
+  });
+
+  it("saveDraft clears step/partial when the text really changes, keeps them when it does not", async () => {
+    const { id } = await failedCarousel();
+    const row = await rowOf(id);
+    const same = await actions.saveDraft(A(), row.postId, "instagram", { text: row.text });
+    if (!same.ok) throw new Error(same.error.message);
+    expect((await rowOf(id)).partial).toMatchObject({ containerId: "7004" });
+    const changed = await actions.saveDraft(A(), row.postId, "instagram", { text: "Boshqa matn" });
+    if (!changed.ok) throw new Error(changed.error.message);
+    expect(await rowOf(id)).toMatchObject({ step: null, partial: null });
+  });
+
+  it("changed content + stored step publish -> needs_checking, nothing is created", async () => {
+    meta({ status: () => "FINISHED" });
+    mock.use((c) => (c.path === `${GRAPH}/IG1/media_publish` ? new Response(JSON.stringify({ error: { message: "bad", code: 100 } }), { status: 400, headers: { "content-type": "application/json" } }) : undefined));
+    const id = await queue("carousel");
+    expect(await runner.runDistribution(id, now())).toBe("failed");
+    expect(await rowOf(id)).toMatchObject({ status: "failed", step: "publish" });
+    await db.update(s.distributions).set({ text: "Boshqa caption" }).where(eq(s.distributions.id, id));
+    const r = await actions.retry(A(), id);
+    if (!r.ok) throw new Error(r.error.message);
+    mock.calls.length = 0;
+    expect(await runner.runDistribution(id, now())).toBe("needs_checking");
+    expect(mediaPosts()).toHaveLength(0);
+    expect(mock.calls.some((c) => c.url.endsWith("/IG1/media_publish"))).toBe(false);
+  });
+
+  it("parent container rejected with 4xx drops the children (they would be stuck); the retry recreates them", async () => {
+    meta();
+    mock.use((c) => (c.method === "POST" && c.path === `${GRAPH}/IG1/media` && String(c.body).includes("media_type=CAROUSEL") ? new Response(JSON.stringify({ error: { message: "bad children", code: 100 } }), { status: 400, headers: { "content-type": "application/json" } }) : undefined));
+    const id = await queue("carousel");
+    expect(await runner.runDistribution(id, now())).toBe("failed");
+    const row = await rowOf(id);
+    expect(row.partial?.childIds).toBeUndefined();
+    expect(row.partial?.containerId).toBeUndefined();
+  });
+
+  it("ERROR status drops the children as well as the container", async () => {
+    meta({ status: () => "ERROR" });
+    const id = await queue("carousel");
+    expect(await runner.runDistribution(id, now())).toBe("failed");
+    const row = await rowOf(id);
+    expect(row.partial?.childIds).toBeUndefined();
+    expect(row.partial?.containerId).toBeUndefined();
+  });
+
+  it("stored ids older than ~23 h are not reused (children expire after 24 h)", async () => {
+    const { id } = await failedCarousel();
+    nowMs += 24 * 3600_000;
+    const r = await actions.retry(A(), id);
+    if (!r.ok) throw new Error(r.error.message);
+    mock.calls.length = 0;
+    finished();
+    expect(await runner.runDistribution(id, now())).toBe("sent");
+    expect(mediaPosts()).toHaveLength(4);
+  });
+
+  it("a resumed attempt records step 'poll' before waiting (restart during processing reschedules)", async () => {
+    let status = "IN_PROGRESS";
+    meta({ status: () => status });
+    const id = await queue("reel");
+    expect(await runner.runDistribution(id, now())).toBe("retry");
+    nowMs += 60_000;
+    let seen: string | null | undefined;
+    mock.use(async (c) => {
+      if (seen === undefined && c.method === "GET" && /\/70\d\d$/.test(c.path)) seen = (await rowOf(id)).step;
+      return undefined;
+    });
+    status = "FINISHED";
+    await runner.runDistribution(id, now());
+    expect(seen).toBe("poll");
+  });
+
+  it("a transient image-preparation failure while a container is processing does not fail the row (reschedules, container kept)", async () => {
+    meta({ status: () => "IN_PROGRESS" });
+    const id = await queue("carousel");
+    expect(await runner.runDistribution(id, now())).toBe("retry");
+    nowMs += 60_000;
+    await db.delete(s.distributionImages); // keshni bekor qiladi: media qayta yuklanadi
+    images.setSocialImageLoader(async (url) => ({ ok: false, url, error: "fetch failed" }) as never);
+    expect(await runner.runDistribution(id, now())).toBe("retry");
+    expect(await rowOf(id)).toMatchObject({ status: "scheduled", attempts: 0, partial: { containerId: "7004" } });
   });
 });
 

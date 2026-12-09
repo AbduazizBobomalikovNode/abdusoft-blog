@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { createInstagramProvider, INSTAGRAM_CAPTION_MAX } from "./providers/instagram.js";
+import { contentKeyOf, createInstagramProvider, INSTAGRAM_CAPTION_MAX } from "./providers/instagram.js";
 import { formOf, json, makeDeps, mockFetch, POST_FIXTURE, SECRET } from "./test-utils.js";
-import type { ConnectedAccount } from "./types.js";
+import type { ConnectedAccount, PublishInput } from "./types.js";
+const withKey = (i: PublishInput): PublishInput => ({ ...i, resume: { ...i.resume, contentKey: contentKeyOf(i) } });
+
 
 const p = createInstagramProvider();
 const creds = { clientId: "metaapp", clientSecret: "metasecret", redirectUri: "https://api.example/cb", configId: "CFG123" };
@@ -125,7 +127,7 @@ describe("Instagram id validation (ids go into URL paths)", () => {
   });
   it("a malformed resume container id is refused without any request", async () => {
     const m = mockFetch(() => json({}));
-    await expect(p.publish({ deps: makeDeps(m.fetch), account }, { post: POST_FIXTURE, text: "c", resume: { containerId: "../evil" } })).rejects.toMatchObject({ kind: "validation_rejected" });
+    await expect(p.publish({ deps: makeDeps(m.fetch), account }, withKey({ post: POST_FIXTURE, text: "c", resume: { containerId: "../evil" } }))).rejects.toMatchObject({ kind: "validation_rejected" });
     expect(m.calls).toHaveLength(0);
   });
   it("a malformed post id after media_publish is outcome_unknown (the post may exist): never retried, never used in a path", async () => {
@@ -265,8 +267,8 @@ describe("Instagram carousel / Reel publish", () => {
     expect(f[0]).toEqual({ image_url: U(1), is_carousel_item: "true", access_token: SECRET });
     expect(f[1]).toEqual({ image_url: U(2), is_carousel_item: "true", alt_text: "ikkinchi", access_token: SECRET });
     expect(f[3]).toEqual({ media_type: "CAROUSEL", children: "2001,2002,2003", caption: "cap", access_token: SECRET });
-    expect(events.map((e) => e[0])).toEqual(["children", "children", "children", "container", "publish"]);
-    expect(events[2]![1]).toEqual({ childIds: ["2001", "2002", "2003"] });
+    expect(events.map((e) => e[0])).toEqual(["children", "children", "children", "container", "poll", "publish"]);
+    expect(events[2]![1]).toMatchObject({ childIds: ["2001", "2002", "2003"] });
     expect(events[3]![1]).toMatchObject({ childIds: ["2001", "2002", "2003"], containerId: "2004", containerCreatedAt: "2026-11-25T10:00:00.000Z" });
     expect(formOf(m.calls.find((c) => c.url.endsWith("/media_publish"))!)).toEqual({ creation_id: "2004", access_token: SECRET });
   });
@@ -276,7 +278,7 @@ describe("Instagram carousel / Reel publish", () => {
     const err = await pr.publish({ deps: makeDeps(m.fetch), account }, { post: POST_FIXTURE, text: "c", media: { kind: "carousel", items: items3 } }).then(() => null, (e: unknown) => e as { kind: string; step: string; partial: unknown });
     expect(err).toMatchObject({ kind: "transient", step: "children", partial: { childIds: ["2001", "2002"] } });
     const m2 = router();
-    await pr.publish({ deps: makeDeps(m2.fetch), account }, { post: POST_FIXTURE, text: "c", media: { kind: "carousel", items: items3 }, resume: { childIds: ["1001", "1002"] } });
+    await pr.publish({ deps: makeDeps(m2.fetch), account }, withKey({ post: POST_FIXTURE, text: "c", media: { kind: "carousel", items: items3 }, resume: { childIds: ["1001", "1002"] } }));
     const f = forms(m2);
     expect(f).toHaveLength(2);
     expect(f[0]).toMatchObject({ image_url: U(3) });
@@ -285,7 +287,7 @@ describe("Instagram carousel / Reel publish", () => {
 
   it("resume with containerId skips every create and goes straight to the poll", async () => {
     const m = router();
-    await pr.publish({ deps: makeDeps(m.fetch), account }, { post: POST_FIXTURE, text: "c", media: { kind: "carousel", items: items3 }, resume: { containerId: "3001", childIds: ["1", "2", "3"] } });
+    await pr.publish({ deps: makeDeps(m.fetch), account }, withKey({ post: POST_FIXTURE, text: "c", media: { kind: "carousel", items: items3 }, resume: { containerId: "3001", childIds: ["1", "2", "3"] } }));
     expect(forms(m)).toHaveLength(0);
     expect(m.calls[0]!.url).toContain("/3001?fields=status_code");
   });
@@ -312,7 +314,7 @@ describe("Instagram carousel / Reel publish", () => {
     const r = await pr.publish({ deps, account }, { post: POST_FIXTURE, text: "reel cap", media: reel, onProgress: (async (st: string, pa: unknown) => void events.push([st, pa])) as never });
     expect(r.externalId).toBe("9009");
     expect(forms(m)[0]).toEqual({ media_type: "REELS", video_url: reel.videoUrl, caption: "reel cap", share_to_feed: "true", cover_url: reel.coverUrl, access_token: SECRET });
-    expect(events[0]).toEqual(["container", { containerId: "2001", containerCreatedAt: "2026-11-25T10:00:00.000Z" }]);
+    expect(events[0]).toEqual(["container", { containerId: "2001", containerCreatedAt: "2026-11-25T10:00:00.000Z", contentKey: expect.any(String) }]);
     expect(events.at(-1)![0]).toBe("publish");
     expect(deps.slept).toEqual([5000, 30000]);
   });
@@ -336,17 +338,17 @@ describe("Instagram carousel / Reel publish", () => {
     const e1 = await pr.publish({ deps: makeDeps(router({ statuses: ["ERROR"], detail: "Video codec unsupported" }).fetch), account }, { post: POST_FIXTURE, text: "c", media: reel }).then(() => null, (e: unknown) => e as { kind: string; message: string; partial: unknown });
     expect(e1).toMatchObject({ kind: "validation_rejected", partial: {} });
     expect(e1!.message).toContain("Video codec unsupported");
-    const e2 = await pr.publish({ deps: makeDeps(router({ statuses: ["EXPIRED"] }).fetch), account }, { post: POST_FIXTURE, text: "c", media: reel, resume: { containerId: "4001", containerCreatedAt: "2026-11-24T00:00:00.000Z" } }).then(() => null, (e: unknown) => e as { kind: string; partial: unknown });
+    const e2 = await pr.publish({ deps: makeDeps(router({ statuses: ["EXPIRED"] }).fetch), account }, withKey({ post: POST_FIXTURE, text: "c", media: reel, resume: { containerId: "4001", containerCreatedAt: "2026-11-24T00:00:00.000Z" } })).then(() => null, (e: unknown) => e as { kind: string; partial: unknown });
     expect(e2).toMatchObject({ kind: "validation_rejected", partial: {} });
   });
 
   it("a PUBLISHED container that we did not publish -> outcome_unknown (never retried)", async () => {
-    await expect(pr.publish({ deps: makeDeps(router({ statuses: ["PUBLISHED"] }).fetch), account }, { post: POST_FIXTURE, text: "c", media: reel, resume: { containerId: "4001" } })).rejects.toMatchObject({ kind: "outcome_unknown" });
+    await expect(pr.publish({ deps: makeDeps(router({ statuses: ["PUBLISHED"] }).fetch), account }, withKey({ post: POST_FIXTURE, text: "c", media: reel, resume: { containerId: "4001" } }))).rejects.toMatchObject({ kind: "outcome_unknown" });
   });
 
   it("a malformed resume childIds entry is refused without a request", async () => {
     const m = router();
-    await expect(pr.publish({ deps: makeDeps(m.fetch), account }, { post: POST_FIXTURE, text: "c", media: { kind: "carousel", items: items3 }, resume: { childIds: ["../evil"] } })).rejects.toMatchObject({ kind: "validation_rejected" });
+    await expect(pr.publish({ deps: makeDeps(m.fetch), account }, withKey({ post: POST_FIXTURE, text: "c", media: { kind: "carousel", items: items3 }, resume: { childIds: ["../evil"] } }))).rejects.toMatchObject({ kind: "validation_rejected" });
     expect(m.calls).toHaveLength(0);
   });
 });
