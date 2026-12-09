@@ -284,6 +284,18 @@ describe("progress safety and recovery", () => {
   });
 });
 
+describe("recovery: Threads rows", () => {
+  it("a Threads row with contentKey at a safe step is rescheduled; the same row at publish goes to needs_checking", async () => {
+    const post = await fx.insertPost();
+    const post2 = await fx.insertPost();
+    const [safe] = await db.insert(s.distributions).values({ postId: post.id, provider: "threads", status: "sending", step: "container", partial: { containerId: "9001", contentKey: "k" }, updatedAt: new Date(T0 - 25 * 60_000) }).returning();
+    const [pub] = await db.insert(s.distributions).values({ postId: post2.id, provider: "threads", status: "sending", step: "publish", partial: { containerId: "9002", contentKey: "k" }, updatedAt: new Date(T0 - 25 * 60_000) }).returning();
+    expect(await runner.recoverInterruptedDistributions(now())).toBe(2);
+    expect(await rowOf(safe!.id)).toMatchObject({ status: "scheduled", step: "container" });
+    expect(await rowOf(pub!.id)).toMatchObject({ status: "needs_checking" });
+  });
+});
+
 describe("stale container safety (Instagram cannot delete)", () => {
   /** Eski `meta()` hisoblagichi davom etadi (yangi id'lar 7005+); faqat holat FINISHED bo'ladi. */
   const finished = () => mock.use((c) => (c.method === "GET" && /^\/v27\.0\/70\d\d$/.test(c.path) ? new Response(JSON.stringify({ id: "x", status_code: "FINISHED" }), { status: 200, headers: { "content-type": "application/json" } }) : undefined));
