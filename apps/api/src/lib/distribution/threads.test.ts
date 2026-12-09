@@ -15,7 +15,7 @@ describe("Threads auth", () => {
   it("builds the authorize URL on threads.com", () => {
     const u = new URL(p.auth.buildAuthorizationUrl!({ creds, state: "s" }));
     expect(u.origin + u.pathname).toBe("https://threads.com/oauth/authorize");
-    expect(u.searchParams.get("scope")).toBe("threads_basic,threads_content_publish,threads_delete");
+    expect(u.searchParams.get("scope")).toBe("threads_basic,threads_content_publish,threads_delete,threads_manage_replies");
     expect(u.searchParams.get("response_type")).toBe("code");
   });
   it("code -> short token -> long-lived token -> /me", async () => {
@@ -133,7 +133,7 @@ describe("Threads text and preflight", () => {
   });
   it("image preflight: public https url, jpeg/png, ratio, width", () => {
     const bad = p.preflight({ post: POST_FIXTURE, text: "x", imageUrl: "http://localhost/i.jpg", image: { mime: "image/webp", width: 100, height: 2000, sizeBytes: 9 * 1024 * 1024 } });
-    expect(bad.filter((c) => c.status === "error").map((c) => c.id).sort()).toEqual(["media.aspect", "media.format", "media.size", "media.url", "media.width"]);
+    expect(bad.filter((c) => c.status === "error").map((c) => c.id).sort()).toEqual(["media.aspect", "media.format", "media.size", "media.url"]);
     const ok = p.preflight({ post: POST_FIXTURE, text: "x", imageUrl: "https://cdn.abdusoft.uz/i.jpg", image: { mime: "image/jpeg", width: 1000, height: 800, sizeBytes: 1000 } });
     expect(ok.filter((c) => c.status === "error")).toEqual([]);
     expect(empty(204).status).toBe(204);

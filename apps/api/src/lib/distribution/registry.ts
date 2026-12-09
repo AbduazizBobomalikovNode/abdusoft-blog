@@ -96,11 +96,11 @@ export const PROVIDER_METADATA: Readonly<Record<ProviderId, ProviderMetadata>> =
     name: "Threads",
     ownerSetup: [
       "developers.facebook.com'da Meta ilova yarating, 'Threads API' use case'ini qo'shing",
-      "threads_basic, threads_content_publish, threads_delete ruxsatlarini qo'shing; o'zingizni Threads tester sifatida qo'shing",
+      "threads_basic, threads_content_publish, threads_delete, threads_manage_replies ruxsatlarini qo'shing; o'zingizni Threads tester sifatida qo'shing",
       "Redirect URL'ni ro'yxatdan o'tkazing (API manzili ostida; aniq yo'l keyingi PR'da tasdiqlanadi)",
       "Threads App ID va App Secret'ni saqlang",
     ],
-    scopes: ["threads_basic", "threads_content_publish", "threads_delete"],
+    scopes: ["threads_basic", "threads_content_publish", "threads_delete", "threads_manage_replies"],
     costsMoney: "no",
     costNote: "To'lov hujjatda ko'rsatilmagan",
     tokenLifetime: "60 kun; 24 soatdan keyin yangilash mumkin (token amal qilayotgan bo'lishi shart)",
