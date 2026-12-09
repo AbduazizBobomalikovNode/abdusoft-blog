@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { defaultDistributionOptions, type DistributionChoiceDto, type DistributionMediaPreview, type DistributionOptions, type DistributionPresetPreview, type DistributionVersionDto } from "@blog/shared";
 import {
   carouselChangeFor, carouselSelection, changeOptions, choiceActionLabel, mediaKindChoices, reelAspectNotice, reelVideoLine, customVersionName, hasUnsavedManualEdits, hashtagMaxFor, isChosenPreset, isChosenVersion, legacyFromOptions, linkPlacementsFor, optionsEqual,
-  optionsFromLegacy, placementLabel, presetCardView, variantBody,
+  optionsFromLegacy, placementLabel, presetCardView, supportsMultiMedia, variantBody,
 } from "./distribution-variants";
 import { isVersionDirty } from "./distribution-versions";
 
@@ -16,13 +16,21 @@ describe("link placements and hashtag limits per provider", () => {
   it("offers only placements allowed for the provider (no 'none': off is include=false)", () => {
     expect(linkPlacementsFor("linkedin")).toEqual(["text", "card"]);
     expect(linkPlacementsFor("x")).toEqual(["text"]);
-    expect(linkPlacementsFor("threads")).toEqual(["text", "attachment"]);
+    expect(linkPlacementsFor("threads")).toEqual(["text", "attachment", "reply"]);
     expect(linkPlacementsFor("instagram")).toEqual(["text", "bio"]);
   });
 
   it("caps hashtags at 5 on Instagram and 10 elsewhere", () => {
     expect(hashtagMaxFor("instagram")).toBe(5);
     expect(hashtagMaxFor("linkedin")).toBe(10);
+  });
+
+  it("Threads has a single topic tag (0 or 1) and labels the reply placement for Threads", () => {
+    expect(hashtagMaxFor("threads")).toBe(1);
+    const t = defaultDistributionOptions("threads");
+    expect(changeOptions("threads", t, { kind: "hashtags", value: 7 }).hashtags.max).toBe(1);
+    expect(placementLabel("reply", "threads")).toBe("Javob postida");
+    expect(placementLabel("reply")).toBe("Javobda");
   });
 
   it("labels placements in Uzbek; unknown values pass through", () => {
@@ -62,11 +70,15 @@ describe("changeOptions", () => {
     expect(changeOptions("linkedin", defaultDistributionOptions("linkedin"), { kind: "linkPlacement", value: "text" }).link).toEqual({ include: true, placement: "text" });
   });
 
-  it("thread is X-only and keeps numbering", () => {
+  it("thread is X and Threads only and keeps numbering", () => {
     expect(changeOptions("x", x, { kind: "threadEnabled", value: true }).thread).toEqual({ enabled: true, numbering: false });
     const numbered = changeOptions("x", changeOptions("x", x, { kind: "threadEnabled", value: true }), { kind: "threadNumbering", value: true });
     expect(numbered.thread).toEqual({ enabled: true, numbering: true });
-    expect(changeOptions("threads", defaultDistributionOptions("threads"), { kind: "threadEnabled", value: true }).thread).toBeUndefined();
+    expect(changeOptions("linkedin", defaultDistributionOptions("linkedin"), { kind: "threadEnabled", value: true }).thread).toBeUndefined();
+    expect(changeOptions("instagram", defaultDistributionOptions("instagram"), { kind: "threadNumbering", value: true }).thread).toBeUndefined();
+    const t = changeOptions("threads", defaultDistributionOptions("threads"), { kind: "threadEnabled", value: true });
+    expect(t.thread).toEqual({ enabled: true, numbering: false });
+    expect(changeOptions("threads", t, { kind: "threadNumbering", value: true }).thread).toEqual({ enabled: true, numbering: true });
   });
 });
 
@@ -215,10 +227,26 @@ describe("Instagram media options", () => {
 
   it("mediaKindChoices disables carousel (<2 images) and Reel (no video) with reasons", () => {
     const base: DistributionMediaPreview = { kind: "image", layout: "single", items: [], available: avail.slice(0, 1), video: null };
-    const ch = mediaKindChoices(base);
+    const ch = mediaKindChoices("instagram", base);
     expect(ch.map((c) => c.disabled)).toEqual([false, false, true, true]);
     expect(ch[3]!.reason).toMatch(/video/);
-    expect(mediaKindChoices({ ...base, available: avail, video: { url: "u", posterUrl: null, width: 1080, height: 1920, seconds: 5, sizeBytes: null } }).every((c) => !c.disabled)).toBe(true);
+    expect(mediaKindChoices("instagram", { ...base, available: avail, video: { url: "u", posterUrl: null, width: 1080, height: 1920, seconds: 5, sizeBytes: null } }).every((c) => !c.disabled)).toBe(true);
+  });
+
+  it("Threads: video is labelled 'Video', carousel uses Threads bounds, chain/media change works", () => {
+    const th = defaultDistributionOptions("threads");
+    const base: DistributionMediaPreview = { kind: "image", layout: "single", items: [], available: avail, video: { url: "u", posterUrl: null, width: 1080, height: 1920, seconds: 5, sizeBytes: null } };
+    expect(mediaKindChoices("threads", base).map((c) => c.label)).toEqual(["Hech narsa", "Rasm", "Rasmlar (karusel)", "Video"]);
+    expect(mediaKindChoices("instagram", base)[3]!.label).toBe("Video (Reel)");
+    expect(mediaKindChoices("threads", { ...base, available: avail.slice(0, 1) })[2]!.reason).toMatch(/kamida 2/);
+    const c = changeOptions("threads", th, { kind: "mediaKind", value: "images", available: avail });
+    expect(c.media).toMatchObject({ kind: "images", layout: "carousel" });
+    expect(c.media.items).toHaveLength(10);
+    expect(changeOptions("threads", c, { kind: "mediaKind", value: "video" }).media).toEqual({ kind: "video", source: "auto", layout: "single" });
+    expect(carouselSelection(changeOptions("threads", th, { kind: "mediaKind", value: "images" }), { ...base, kind: "images" }, "threads")).toHaveLength(10);
+    expect(reelAspectNotice({ url: "u", posterUrl: null, width: 1920, height: 1080, seconds: 5, sizeBytes: null }, "threads")).toBeNull();
+    expect(supportsMultiMedia("threads")).toBe(true);
+    expect(supportsMultiMedia("x")).toBe(false);
   });
 
   it("reel video line and 16:9 notice", () => {

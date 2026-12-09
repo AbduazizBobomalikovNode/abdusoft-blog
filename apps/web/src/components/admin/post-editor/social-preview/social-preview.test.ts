@@ -6,6 +6,7 @@ import { ActionRow } from "./parts";
 import { splitXThread, type DistributionMediaPreview } from "@blog/shared";
 import { SocialPreview, type SocialPreviewModel } from ".";
 import { instagramMediaView, instagramPreviewAspect } from "./instagram-preview-card";
+import { threadsMediaView, threadsPostsOf } from "./threads-preview-card";
 
 const base: SocialPreviewModel = {
   provider: "linkedin",
@@ -159,5 +160,68 @@ describe("Instagram carousel and Reel preview", () => {
     expect(r).toContain("9 / 16");
     expect(r).toContain("data-letterboxed");
     expect(r).toContain("Reel · 0:42");
+  });
+});
+
+describe("Threads carousel, video and chain preview", () => {
+  const item = (n: number, w: number | null = 1000, h: number | null = 1000, error: string | null = null) => ({ url: `https://x.uz/${n}.jpg`, kind: "content" as const, width: w, height: h, sizeBytes: 1, error });
+  const carousel: DistributionMediaPreview = { kind: "images", layout: "carousel", items: [item(1, 1600, 900), item(2, 800, 1200), item(3, null, null)], available: [], video: null };
+  const video = (w: number, h: number): DistributionMediaPreview => ({ kind: "video", layout: "single", items: [], available: [], video: { url: "v", posterUrl: "https://x.uz/p.jpg", width: w, height: h, seconds: 75, sizeBytes: null } });
+  const th = { provider: "threads", limit: 500, imageUrl: null } as const;
+
+  it("model: carousel keeps each item's own aspect (no crop); video takes its own aspect and the poster", () => {
+    const v = threadsMediaView(carousel);
+    expect(v).toMatchObject({ mode: "carousel" });
+    expect(v.mode === "carousel" && v.items.map((i) => i.aspect)).toEqual([1600 / 900, 800 / 1200, null]);
+    expect(threadsMediaView(video(1080, 1920))).toMatchObject({ mode: "video", posterUrl: "https://x.uz/p.jpg", aspect: 1080 / 1920, seconds: 75 });
+    expect(threadsMediaView(null)).toEqual({ mode: "single" });
+    expect(threadsMediaView({ ...carousel, items: [item(1, null, null, "yuklanmadi")] })).toEqual({ mode: "single" });
+  });
+
+  it("card renders a horizontal carousel strip with every image", () => {
+    const html = render({ ...th, media: carousel });
+    expect(html).toContain("social-threads-carousel");
+    expect(html.match(/social-threads-carousel-item/g)).toHaveLength(3);
+    expect(html).toContain("aspect-ratio:1.77");
+    expect(html).toContain("3 ta rasm");
+    expect(html).not.toContain("social-link-card");
+  });
+
+  it("card renders the video frame with poster, own aspect and duration; placeholder without poster", () => {
+    const html = render({ ...th, media: video(1920, 1080) });
+    expect(html).toContain("social-threads-video");
+    expect(html).toContain("p.jpg");
+    expect(html).toContain("aspect-ratio:1.77");
+    expect(html).toContain("Video · 1:15");
+    const noPoster = render({ ...th, media: { ...video(1080, 1920), video: { url: "v", posterUrl: null, width: 1080, height: 1920, seconds: 5, sizeBytes: null } } });
+    expect(noPoster).toContain("Muqova yo");
+  });
+
+  it("chain renders a vertical list; media and topic tag only on the first post, link card on the reply part", () => {
+    const threadsParts = [
+      { text: "Birinchi post", units: 13, over: false, linkAttachment: null },
+      { text: "Ikkinchi post", units: 13, over: false, linkAttachment: null },
+      { text: "To'liq maqola:", units: 14, over: false, linkAttachment: "https://abdusoft.uz/blog/x" },
+    ];
+    const html = render({ ...th, text: "Birinchi post", threadsParts, topicTag: "nextjs", media: carousel });
+    expect(html).toContain("Threads zanjiri");
+    expect(html.match(/social-threads-chain-part/g)).toHaveLength(3);
+    expect(html.match(/social-threads-topic-tag/g)).toHaveLength(1);
+    expect(html.match(/social-threads-carousel"/g)).toHaveLength(1);
+    expect(html.match(/social-link-card/g)).toHaveLength(1);
+    expect(html).toContain("3/3 · 14/500");
+    expect(html).toContain("nextjs");
+  });
+
+  it("a single post with a link attachment shows the link card; with media and no attachment it does not", () => {
+    const attach = render({ ...th, threadsParts: [{ text: "Matn", units: 4, over: false, linkAttachment: "https://abdusoft.uz/blog/x" }], imageUrl: "https://x.uz/c.jpg" });
+    expect(attach).toContain("social-link-card");
+    expect(attach).toContain("c.jpg");
+    expect(render({ ...th, media: carousel })).not.toContain("social-link-card");
+  });
+
+  it("topic tag chip on a single post; chain posts are not 'over' flagged by the single-text notice", () => {
+    expect(render({ ...th, topicTag: "ai" })).toContain("social-threads-topic-tag");
+    expect(threadsPostsOf({ ...base, ...th, threadsParts: [] })).toMatchObject({ chain: false });
   });
 });
