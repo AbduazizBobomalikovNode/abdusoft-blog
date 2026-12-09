@@ -110,6 +110,8 @@ describe("carousel", () => {
     const p = (await prepare.buildPreview(post.id, "instagram", { overrides: carouselOverride }))!;
     expect(p.canSend).toBe(false);
     expect(p.checks.find((c) => c.id === "dist.media")?.message).toMatch(/kamida 2 ta rasm/);
+    // Faqat tushuntiruvchi xato: provayderning bitta-rasm tekshiruvlari (media.url "OMMAVIY https" kabi) chiqmaydi.
+    expect(p.checks.filter((c) => c.group === "media" && c.status === "error").map((c) => c.id)).toEqual(["dist.media"]);
     const list = await presets.listPresetPreviews(post.id, "instagram");
     if (!list.ok) throw new Error("list");
     const carousel = list.data.presets.find((x) => x.key === "carousel")!;
@@ -204,6 +206,7 @@ describe("reel", () => {
     expect(p.canSend).toBe(false);
     expect(p.media?.video).toBeNull();
     expect(p.checks.find((c) => c.id === "dist.media")?.message).toMatch(/asosiy video/);
+    expect(p.checks.filter((c) => c.group === "media" && c.status === "error").map((c) => c.id)).toEqual(["dist.media"]);
     const list = await presets.listPresetPreviews(post.id, "instagram");
     if (!list.ok) throw new Error("list");
     expect(list.data.presets.find((x) => x.key === "reel")?.checks.some((c) => c.id === "dist.media" && c.status === "error")).toBe(true);

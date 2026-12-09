@@ -270,7 +270,17 @@ jobs:
         id: fresh
         if: github.event_name == 'workflow_run'
         run: |
-          tip="$(git ls-remote "https://github.com/$REPO.git" refs/heads/main | cut -f1)"
+          # ls-remote o'qiy olmasa (masalan repo private, token yo'q) tip bo'sh qoladi: buni "eskirgan" deb
+          # jim o'tkazib yuborish deploy'ni yashil run ortida yashiradi — shuning uchun yiqiladi.
+          if ! out="$(git ls-remote "https://github.com/$REPO.git" refs/heads/main)"; then
+            echo "::error title=main tip o'qilmadi::git ls-remote muvaffaqiyatsiz (repo private yoki kirish yo'q) — $DEPLOY_SHA deploy qilinmadi"
+            exit 1
+          fi
+          tip="$(printf '%s\n' "$out" | cut -f1)"
+          if [ -z "$tip" ]; then
+            echo "::error title=main tip o'qilmadi::git ls-remote bo'sh natija qaytardi — $DEPLOY_SHA deploy qilinmadi"
+            exit 1
+          fi
           if [ "$tip" != "$DEPLOY_SHA" ]; then
             echo "stale=true" >> "$GITHUB_OUTPUT"
             echo "::notice title=O'tkazib yuborildi::main'da yangiroq commit bor ($tip) — $DEPLOY_SHA deploy qilinmadi. Kerak bo'lsa, workflow_dispatch bilan qo'lda ishga tushiring."

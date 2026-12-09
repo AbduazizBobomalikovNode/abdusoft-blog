@@ -480,8 +480,8 @@ export function createInstagramProvider(options: InstagramOptions = {}): Distrib
           status: hasUrl ? "warn" : "ok",
           title: "Havola",
           message: hasUrl
-            ? "Instagram captionida havolalar bosilmaydi — foydalanuvchi uni nusxalashi yoki profil havolasidan o'tishi kerak"
-            : "Instagram captionida havolalar bosilmaydi; havola profil (bio) orqali beriladi",
+            ? "Instagram captionida havolalar bosilmaydi — havolani faqat nusxalab ochish mumkin"
+            : "Instagram captionida havolalar bosilmaydi",
         }),
       );
       if (input.media) {
