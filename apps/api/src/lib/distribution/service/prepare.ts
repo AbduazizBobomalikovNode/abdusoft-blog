@@ -328,8 +328,11 @@ export async function resolvePlan(postId: string, providerId: ProviderId, opts: 
     ...(preflightMedia ? { media: preflightMedia } : {}),
     ...(currentReadme !== undefined ? { currentReadme } : {}),
   };
-  // Karusel/Reelda bitta rasm yo'q: provayderning "Rasm majburiy" (media.required) tekshiruvi bu rejimga tegishli emas (provayder darajasidagi karusel/Reel tekshiruvlari 2-bosqichda).
-  checks.push(...provider.preflight(input).filter((c) => !(multiMedia && c.id === "media.required")));
+  // Karusel/Reelda bitta rasm yo'q: provayderning "Rasm majburiy" (media.required) tekshiruvi bu rejimga tegishli emas.
+  // Media tayyorlanmagan bo'lsa (sababi yuqoridagi dist.media* xatosida), provayder bitta-rasm yo'liga tushadi:
+  // uning media tekshiruvlari ("rasm OMMAVIY https URL'da bo'lishi shart" kabi) chalg'itadi — tashlanadi.
+  const notForMultiMedia = (c: ChannelCheck) => multiMedia && (c.id === "media.required" || (!preflightMedia && c.group === "media"));
+  checks.push(...provider.preflight(input).filter((c) => !notForMultiMedia(c)));
   if (providerId === "x" && options && !text.includes(post.url)) {
     checks.push(check({ id: "config.cost.nolink", group: "config", status: "ok", title: "Narx", message: `Havolasiz post arzon: $${X_PRICE_POST_USD.toFixed(3)} (URL'li post $${X_PRICE_POST_WITH_URL_USD.toFixed(3)}; narx sahifasi bo'yicha, UNVERIFIED)`, value: `$${X_PRICE_POST_USD.toFixed(3)}` }));
   }
