@@ -72,6 +72,7 @@ beforeEach(async () => {
   images.setSocialImageLoader(loader);
   await fx.insertAccount("instagram", NOW);
   await fx.insertAccount("linkedin", NOW);
+  await fx.insertAccount("threads", NOW);
 });
 
 const carouselOverride = { presetKey: "carousel" };
@@ -216,6 +217,59 @@ describe("reel", () => {
     const post = await fx.insertPost({ mainVideo: VIDEO });
     await prepare.resolvePlan(post.id, "instagram", { overrides: reelOverride, forSend: true });
     expect((await db.select().from(s.distributionImages)).map((r) => r.sourceKind)).toEqual(["reel_cover"]);
+  });
+});
+
+describe("Threads media", () => {
+  it("carousel: images are NOT cropped (long side <= 1440), preflight gets carousel items, preview exposes media, no cover work", async () => {
+    const post = await fx.insertPost({ coverUrl: `${HOST}/cover.jpg`, contentJson: doc(`${HOST}/wide.jpg`, `${HOST}/tall.jpg`) });
+    const spy = vi.spyOn(env.getProvider("threads"), "preflight");
+    const p = (await prepare.buildPreview(post.id, "threads", { overrides: { presetKey: "carousel" } }))!;
+    const input = spy.mock.calls.at(-1)![0];
+    spy.mockRestore();
+    expect(p.media?.kind).toBe("images");
+    expect(p.media?.items.map((i) => i.url)).toEqual([`${HOST}/cover.jpg`, `${HOST}/wide.jpg`, `${HOST}/tall.jpg`]);
+    expect(p.media?.items.map((i) => Math.round((i.width! / i.height!) * 100) / 100)).toEqual([1, 3, 0.5]);
+    expect(p.image.source).toBe("none");
+    expect(input.media?.kind).toBe("carousel");
+    expect(input.threadsParts?.length).toBeGreaterThan(0);
+    expect(input.image).toBeUndefined();
+    expect(p.checks.some((c) => c.id === "dist.options")).toBe(false);
+    expect(await db.select().from(s.distributionImages)).toHaveLength(0);
+  });
+  it("prepareCarouselImages: crop none keeps every aspect, crop first (Instagram) crops to the first", async () => {
+    const items = [`${HOST}/cover.jpg`, `${HOST}/wide.jpg`].map((url) => ({ url, kind: "content" as const }));
+    const none = await images.prepareCarouselImages(items, { crop: "none" });
+    const first = await images.prepareCarouselImages(items, { crop: "first" });
+    if (!none[1]!.ok || !first[1]!.ok) throw new Error("prepare");
+    expect(none[1]!.width / none[1]!.height).toBeCloseTo(3, 1);
+    expect(first[1]!.width / first[1]!.height).toBeCloseTo(1, 1);
+  });
+  it("carousel needs at least 2 images (explanatory error)", async () => {
+    const post = await fx.insertPost({ coverUrl: `${HOST}/cover.jpg`, contentJson: doc() });
+    const p = (await prepare.buildPreview(post.id, "threads", { overrides: { presetKey: "carousel" } }))!;
+    expect(p.canSend).toBe(false);
+    expect(p.checks.find((c) => c.id === "dist.media")?.message).toMatch(/kamida 2 ta rasm/);
+  });
+  it("video: neutral {kind:video} preflight media, no cover, plan publishMedia = {kind:video, videoUrl}", async () => {
+    const post = await fx.insertPost({ mainVideo: VIDEO });
+    const spy = vi.spyOn(env.getProvider("threads"), "preflight");
+    const p = (await prepare.buildPreview(post.id, "threads", { overrides: { presetKey: "video" } }))!;
+    const input = spy.mock.calls.at(-1)![0];
+    spy.mockRestore();
+    expect(p.media?.kind).toBe("video");
+    expect(input.media).toEqual({ kind: "video", videoUrl: VIDEO.url, seconds: 30, width: 1080, height: 1920, sizeBytes: null, mime: "video/mp4" });
+    const plan = await prepare.resolvePlan(post.id, "threads", { overrides: { presetKey: "video" }, forSend: true });
+    expect(plan?.publishMedia).toEqual({ kind: "video", videoUrl: VIDEO.url });
+    expect(await db.select().from(s.distributionImages)).toHaveLength(0); // muqova yo'q
+    const noVideo = await fx.insertPost({});
+    const bad = (await prepare.buildPreview(noVideo.id, "threads", { overrides: { presetKey: "video" } }))!;
+    expect(bad.checks.find((c) => c.id === "dist.media")?.message).toMatch(/asosiy video/);
+  });
+  it("Instagram carousel/reel still go through the Instagram-specific path (publishMedia reel carries cover)", async () => {
+    const post = await fx.insertPost({ mainVideo: VIDEO });
+    const plan = await prepare.resolvePlan(post.id, "instagram", { overrides: reelOverride, forSend: true });
+    expect(plan?.publishMedia?.kind).toBe("reel");
   });
 });
 

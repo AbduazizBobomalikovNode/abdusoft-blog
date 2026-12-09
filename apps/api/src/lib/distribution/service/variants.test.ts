@@ -212,16 +212,18 @@ describe("choice validation", () => {
 });
 
 describe("options validation (phase 1 media gate, provider rules)", () => {
-  it("rejects media kinds/sources that are not supported yet with a clear message (images/video: Instagram only)", async () => {
+  it("rejects media kinds/sources that are not supported yet with a clear message (images/video: Instagram and Threads only)", async () => {
     const p = await post();
     const carousel = { kind: "images" as const, source: "auto" as const, layout: "carousel" as const };
     // Boshqa provayderlar: 1-faza rad etishi saqlanadi.
-    for (const provider of ["linkedin", "x", "threads"] as const) {
+    for (const provider of ["linkedin", "x"] as const) {
       for (const options of [{ media: carousel }, { media: { kind: "video" as const } }]) {
         const r = await actions.saveDraft(A(), p.id, provider, { options });
         expect(!r.ok && r.error.message, `${provider} ${JSON.stringify(options)}`).toMatch(/hali qo'llanmaydi/);
       }
     }
+    // Threads: karusel/video endi ruxsat etilgan (3-faza).
+    for (const options of [{ media: carousel }, { media: { kind: "video" as const } }]) expect((await actions.saveDraft(A(), p.id, "threads", { options })).ok, JSON.stringify(options)).toBe(true);
     // Instagram: bitta rasm rejimida source/items hamon rad etiladi.
     for (const options of [{ media: { source: "content" as const } }, { media: { items: [{ url: "https://x.test/a.jpg", kind: "content" as const }] } }]) {
       const r = await actions.saveDraft(A(), p.id, "instagram", { options });
@@ -323,6 +325,38 @@ describe("Threads", () => {
     // Muzlatilgan matn (renderedText) o'zgarmaydi: URL qo'shilmaydi.
     const frozen = await prepare.buildPreview(p.id, "threads", { overrides: { text: textOnly!.text } });
     expect(frozen!.text).toBe(textOnly!.text);
+  });
+  it("chain preset: threadsParts/topicTag in preview and presets list; reply scope error only when replies are needed", async () => {
+    const p = await post();
+    await fx.insertAccount("threads", NOW, { scopes: ["threads_basic", "threads_content_publish"] });
+    const loaded = (await postSource.loadPostForDistribution(p.id))!;
+    const chain = findDistributionPreset("threads", "chain")!.options;
+    const pv = (await prepare.buildPreview(p.id, "threads", { overrides: { presetKey: "chain" } }))!;
+    expect(pv.threadsParts!.length).toBeGreaterThan(1);
+    expect(pv.threadsParts!.every((x) => x.units > 0 && !x.over)).toBe(true);
+    expect(pv.threadsParts!.at(-1)!.linkAttachment).toBe(urlOf(p));
+    expect(pv.topicTag ?? null).toBe(buildSocialVariant("threads", postSource.toSocialPostInput(loaded), chain).topicTag);
+    expect(pv.checks.find((c) => c.id === "dist.scope.replies")).toMatchObject({ status: "error", message: "Threads: javob yozish ruxsati yo'q — akkauntni qayta ulang" });
+    expect(pv.canSend).toBe(false);
+    // `reply` joylashuvi ham javob ruxsatini talab qiladi (qo'shimcha "To'liq maqola:" posti).
+    const reply = (await prepare.buildPreview(p.id, "threads", { overrides: { presetKey: "short-link", options: { link: { include: true, placement: "reply" } } } }))!;
+    expect(reply.threadsParts).toHaveLength(2);
+    expect(reply.checks.some((c) => c.id === "dist.scope.replies")).toBe(true);
+    // Bitta post, javob kerak emas: ruxsat tekshirilmaydi.
+    const single = (await prepare.buildPreview(p.id, "threads", { overrides: { presetKey: "short-link" } }))!;
+    expect(single.threadsParts).toHaveLength(1);
+    expect(single.checks.some((c) => c.id === "dist.scope.replies")).toBe(false);
+    // Ruxsat bor: xato yo'q.
+    await fx.insertAccount("threads", NOW, { scopes: ["threads_basic", "threads_content_publish", "threads_manage_replies"] });
+    const ok = (await prepare.buildPreview(p.id, "threads", { overrides: { presetKey: "chain" } }))!;
+    expect(ok.checks.some((c) => c.id === "dist.scope.replies")).toBe(false);
+    const list = await presets.listPresetPreviews(p.id, "threads");
+    if (!list.ok) throw new Error(list.error.message);
+    const row = list.data.presets.find((x) => x.key === "chain")!;
+    expect(row.threadsParts).toEqual(ok.threadsParts);
+    expect(row.topicTag ?? null).toBe(ok.topicTag ?? null);
+    // Variantsiz (eski) Threads: qismlar yo'q.
+    expect((await prepare.buildPreview(p.id, "threads"))!.threadsParts).toBeNull();
   });
 });
 

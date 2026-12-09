@@ -1,6 +1,8 @@
-import { DistributionError } from "../errors.js";
+import { createHash } from "node:crypto";
+import { DistributionError, type PartialRefs } from "../errors.js";
 import { asRecord, realSleep, str, type HttpResponse, type ProviderDeps } from "../http.js";
 import { DAY_MS, type TokenPolicy } from "../token-status.js";
+import type { PublishInput } from "../types.js";
 
 /**
  * Meta Graph (Threads va Instagram) uchun umumiy: xato taksonomiyasi, token siyosati, polling jadvali.
@@ -60,8 +62,10 @@ export function graphRefine(deps: ProviderDeps, platform: "Threads" | "Instagram
  */
 export const DEFAULT_POLL_SCHEDULE_MS: readonly number[] = [5_000, 60_000, 60_000, 60_000, 60_000];
 
-/** Reel konteyneri uchun qisqa kutish: darhol, 5 s, 30 s, 60 s; tayyor bo'lmasa `processing` (runner 60 s dan keyin qaytadi). */
-export const REEL_POLL_SCHEDULE_MS: readonly number[] = [5_000, 30_000, 60_000];
+/** Video (Reel / Threads video) konteyneri uchun qisqa kutish: darhol, 5 s, 30 s, 60 s; tayyor bo'lmasa `processing` (runner 60 s dan keyin qaytadi). */
+export const MEDIA_POLL_SCHEDULE_MS: readonly number[] = [5_000, 30_000, 60_000];
+/** Eski nom (Instagram kodi shuni ishlatadi) — `MEDIA_POLL_SCHEDULE_MS` ning sinonimi. */
+export const REEL_POLL_SCHEDULE_MS: readonly number[] = MEDIA_POLL_SCHEDULE_MS;
 
 export type ContainerState = "ready" | "pending" | "failed";
 
@@ -95,3 +99,42 @@ export function toGraphForm(params: Record<string, string | undefined>): string 
   for (const [k, v] of Object.entries(params)) if (v !== undefined) sp.set(k, v);
   return sp.toString();
 }
+
+/** Meta id'lari URL yo'liga qo'yiladi: faqat raqamlar, chegaralangan uzunlik (yo'l/so'rov belgilari kirib kelmasin). */
+export const GRAPH_ID_RE = /^\d{1,32}$/;
+/** Konteyner/child'lar Meta'da 24 soat saqlanadi; shundan biroz oldin ularga ishonmaymiz. */
+const RESUME_MAX_AGE_MS = 23 * 60 * 60 * 1000;
+
+/** Zanjir (Threads) bo'lagi uchun qo'shimcha barmoq izi: bo'lak tartibi, `reply_to_id` va `link_attachment`. Instagram bermaydi. */
+export interface ContentKeyExtra {
+  part?: number;
+  replyTo?: string | null;
+  link?: string | null;
+  topicTag?: string | null;
+}
+
+/**
+ * Chop etiladigan kontent barmoq izi: media turi + tartibli URL'lar + alt + yakuniy matn + (Reel) muqova/share_to_feed.
+ * `extra` berilmasa Instagram uchun kalit avvalgi bilan AYNAN bir xil (mavjud qisman yozuvlar davom etadi).
+ */
+export function contentKeyOf(input: PublishInput, extra?: ContentKeyExtra): string {
+  const m = input.media;
+  const material =
+    m?.kind === "carousel"
+      ? { k: "carousel", items: m.items.map((i) => [i.imageUrl, i.alt ?? ""]), text: input.text }
+      : m?.kind === "reel"
+        ? { k: "reel", video: m.videoUrl, cover: m.coverUrl ?? null, feed: m.shareToFeed, text: input.text }
+        : m?.kind === "video"
+          ? { k: "video", video: m.videoUrl, text: input.text }
+          : { k: "image", url: input.imageUrl ?? null, alt: input.image?.alt ?? "", text: input.text };
+  const full = extra ? { ...material, x: { part: extra.part ?? 0, replyTo: extra.replyTo ?? null, link: extra.link ?? null, topicTag: extra.topicTag ?? null } } : material;
+  return createHash("sha256").update(JSON.stringify(full)).digest("hex").slice(0, 32);
+}
+
+export function resumeIsUsable(resume: PartialRefs, key: string, now: Date): boolean {
+  if (resume.contentKey !== key) return false; // kalitsiz (eski) yozuv ham tashlanadi: eski kontent chiqib ketishidan xavfsizroq
+  const born = Date.parse(resume.containerCreatedAt ?? resume.childrenCreatedAt ?? "");
+  return !(Number.isFinite(born) && now.getTime() - born > RESUME_MAX_AGE_MS);
+}
+
+export const isGraphId = (v: unknown): v is string => typeof v === "string" && GRAPH_ID_RE.test(v);

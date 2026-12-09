@@ -146,7 +146,7 @@ export interface PreflightCarouselItem extends ImageMeta {
   alt?: string;
 }
 
-/** Instagram media rejimlari (preflight): karusel (2–20 rasm) yoki Reel (post videosi). Provayder tekshiruvlari 2-bosqichda. */
+/** Media rejimlari (preflight): karusel (2–20 rasm), Instagram Reel yoki umumiy video (Threads). */
 export type PreflightMedia =
   | { kind: "carousel"; items: readonly PreflightCarouselItem[] }
   | {
@@ -162,6 +162,16 @@ export type PreflightMedia =
       /** Tayyor muqova (JPEG) bo'lsa; bo'lmasa Instagram birinchi kadrni oladi. */
       cover?: PreflightCarouselItem;
       shareToFeed: true;
+    }
+  | {
+      /** Provayderga bog'liq bo'lmagan video (Threads): muqovasiz, `reel`dagi o'lchamlar bilan. */
+      kind: "video";
+      videoUrl: string;
+      seconds: number;
+      width: number;
+      height: number;
+      sizeBytes: number | null;
+      mime: string;
     };
 
 export interface PreflightInput {
@@ -179,12 +189,17 @@ export interface PreflightInput {
   xThread?: { enabled: boolean; numbering: boolean };
   /** Instagram: karusel yoki Reel (`image`/`imageUrl` o'rniga). Boshqalar e'tiborsiz qoldiradi. */
   media?: PreflightMedia;
+  /** Faqat Threads: yuboriladigan postlar (`threadsPublishParts`; 0 — asosiy post, qolgani javoblar). Boshqalar e'tiborsiz qoldiradi. */
+  threadsParts?: readonly { text: string; linkAttachment: string | null }[];
+  /** Faqat Threads: `topic_tag` (`toThreadsTopicTag`) yoki `null`. */
+  topicTag?: string | null;
 }
 
-/** Instagram yuborish media'si: karusel (child konteynerlar) yoki Reel. */
+/** Yuborish media'si: karusel (child konteynerlar), Instagram Reel yoki umumiy video (Threads). */
 export type PublishMedia =
   | { kind: "carousel"; items: readonly { imageUrl: string; alt?: string }[] }
-  | { kind: "reel"; videoUrl: string; coverUrl?: string; shareToFeed: true };
+  | { kind: "reel"; videoUrl: string; coverUrl?: string; shareToFeed: true }
+  | { kind: "video"; videoUrl: string };
 
 export interface PublishInput {
   post: DistributionPost;
@@ -207,7 +222,15 @@ export interface PublishInput {
    * YUBORILGAN tvit id'lari (tartib bilan): provider ularni QAYTA yubormaydi, keyingi bo'lakdan davom etadi. `onProgress` har bir
    * muvaffaqiyatli tvitdan keyin (yangi id ro'yxati bilan) chaqiriladi — chaqiruvchi uni darhol saqlaydi.
    */
-  thread?: { parts: readonly string[]; posted: readonly string[]; onProgress?: (postedIds: readonly string[]) => Promise<void> };
+  thread?: {
+    parts: readonly string[];
+    posted: readonly string[];
+    onProgress?: (postedIds: readonly string[]) => Promise<void>;
+    /** Faqat Threads: `parts` bilan bir xil uzunlik/tartib — har bir bo'lakka `link_attachment` URL'i yoki `null`. X e'tiborsiz qoldiradi. */
+    links?: readonly (string | null)[];
+    /** Faqat Threads: asosiy postga `topic_tag`. X e'tiborsiz qoldiradi. */
+    topicTag?: string;
+  };
   /** Instagram: karusel/Reel (`imageUrl` o'rniga). */
   media?: PublishMedia;
   /** Instagram: oldingi urinishning oxirgi qayd etilgan bosqichi (`claim` uni tozalashdan OLDIN). `publish` bo'lsa natija noma'lum: eski resume mos kelmasa ham qayta yaratilmaydi. */
