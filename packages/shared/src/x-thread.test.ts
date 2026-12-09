@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { xWeightedLength } from "./distribution.js";
-import { X_THREAD_MAX_PARTS, hasThreadSeparator, splitThreadSegments, splitXThread } from "./x-thread.js";
+import { threadsLength, xWeightedLength } from "./distribution.js";
+import { THREADS_CHAIN_MAX_PARTS, X_THREAD_MAX_PARTS, hasThreadSeparator, splitSocialThread, splitThreadSegments, splitThreadsChain, splitXThread } from "./x-thread.js";
 
 const URL = "https://abdusoft.uz/blog/juda-uzun-maqola-nomi-2026";
 const sentence = (n: number) => `Bu ${n}-gap bo'lib, ancha uzun matn.`;
@@ -147,5 +147,76 @@ describe("splitXThread", () => {
     const r = splitXThread("漢".repeat(200));
     expect(r.count).toBe(2);
     expect(r.parts.every((p) => p.weight <= 280)).toBe(true);
+  });
+});
+
+describe("splitSocialThread (generic core)", () => {
+  it("splitXThread is a thin wrapper: same result as the core with X weighting", () => {
+    const text = longText(40);
+    for (const numbering of [false, true]) {
+      expect(splitXThread(text, { numbering })).toEqual(splitSocialThread(text, { measure: xWeightedLength, limit: 280, maxParts: X_THREAD_MAX_PARTS, numbering }));
+    }
+  });
+  it("measures the numbering suffix with the given measure", () => {
+    // Har belgi 2 birlik: " 1/2" (4 belgi) = 8 birlik byudjetdan ayriladi.
+    const measure = (s: string) => s.length * 2;
+    const r = splitSocialThread("aaaa bbbb\n---\ncccc", { measure, limit: 30, maxParts: 5, numbering: true });
+    expect(r.parts.map((p) => p.text)).toEqual(["aaaa bbbb 1/2", "cccc 2/2"]);
+    expect(r.parts.every((p) => p.weight === measure(p.text))).toBe(true);
+  });
+});
+
+describe("splitThreadsChain", () => {
+  const T_URL = "https://abdusoft.uz/blog/threads-zanjir-maqola";
+  const para = (n: number) => `${n}-xatboshi: ancha uzun, batafsil va mazmunli matn bo'lib, bir necha gapdan iborat. Ikkinchi gap ham shu yerda.`;
+  const long = (n: number) => Array.from({ length: n }, (_, i) => para(i + 1)).join(" ");
+
+  it("short text is one part; limit is 500 by threadsLength", () => {
+    const r = splitThreadsChain("Salom Threads");
+    expect(r.count).toBe(1);
+    expect(r.maxParts).toBe(THREADS_CHAIN_MAX_PARTS);
+    expect(THREADS_CHAIN_MAX_PARTS).toBe(10);
+  });
+  it("splits long text so every part fits 500 (emoji counted as UTF-8 bytes)", () => {
+    const r = splitThreadsChain(long(20));
+    expect(r.count).toBeGreaterThan(2);
+    for (const p of r.parts) {
+      expect(p.weight).toBe(threadsLength(p.text));
+      expect(p.weight).toBeLessThanOrEqual(500);
+    }
+    const emoji = "🚀 ".repeat(300).trim();
+    const e = splitThreadsChain(emoji);
+    // Har 🚀 = 4 bayt: 500 birlikka ~100 ta sig'adi, code point bilan sanalsa bo'linmas edi.
+    expect(e.count).toBeGreaterThanOrEqual(3);
+    for (const p of e.parts) expect(threadsLength(p.text)).toBeLessThanOrEqual(500);
+    expect(e.parts.map((p) => p.text).join(" ")).toBe(emoji);
+  });
+  it("never splits a URL", () => {
+    const filler = "so'z ".repeat(95);
+    const r = splitThreadsChain(`${filler}${T_URL} oxiri ${filler}${T_URL}`);
+    expect(r.parts.map((p) => p.text).join(" ").split(T_URL).length - 1).toBe(2);
+    for (const p of r.parts) for (const h of p.text.match(/https?:\/\/\S+/g) ?? []) expect(h).toBe(T_URL);
+  });
+  it("numbering adds ' i/n' within the 500 budget; single part is never numbered", () => {
+    const r = splitThreadsChain(long(20), { numbering: true });
+    expect(r.numbered).toBe(true);
+    r.parts.forEach((p, i) => {
+      expect(p.text.endsWith(` ${i + 1}/${r.count}`)).toBe(true);
+      expect(p.weight).toBeLessThanOrEqual(500);
+    });
+    expect(splitThreadsChain("qisqa", { numbering: true }).numbered).toBe(false);
+    expect(splitThreadsChain("A\n---\nB", { numbering: true }).parts.map((p) => p.text)).toEqual(["A 1/2", "B 2/2"]);
+  });
+  it("flags more than 10 parts", () => {
+    const ten = Array.from({ length: 10 }, (_, i) => `t${i}`).join("\n---\n");
+    expect(splitThreadsChain(ten).tooMany).toBe(false);
+    const eleven = Array.from({ length: 11 }, (_, i) => `t${i}`).join("\n---\n");
+    const r = splitThreadsChain(eleven);
+    expect(r.count).toBe(11);
+    expect(r.tooMany).toBe(true);
+  });
+  it("is deterministic and uses threadsLength (not X weighting: CJK = 1 here)", () => {
+    expect(splitThreadsChain(long(15), { numbering: true })).toEqual(splitThreadsChain(long(15), { numbering: true }));
+    expect(splitThreadsChain("漢".repeat(400)).count).toBe(1);
   });
 });

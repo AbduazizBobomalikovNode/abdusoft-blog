@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { findUrls, graphemes, measureSocialText, type DistributionProviderId } from "./distribution.js";
-import { splitXThread, X_THREAD_MAX_PARTS } from "./x-thread.js";
+import { splitThreadsChain, splitXThread, THREADS_CHAIN_MAX_PARTS, X_THREAD_MAX_PARTS } from "./x-thread.js";
 
 /**
  * Tarqatish variantlari (presetlar) va `options` modeli. Hammasi SOF funksiya: web ko'rinishi va API yuborishi bir xil matnni oladi
@@ -28,6 +28,18 @@ export const DISTRIBUTION_HASHTAGS_MAX = 30;
 export const INSTAGRAM_CAROUSEL_MIN = 2;
 export const INSTAGRAM_CAROUSEL_MAX = 20;
 export const INSTAGRAM_CAROUSEL_AUTO_MAX = 10;
+/** Threads karuseli (Meta API): 2..20 element (faqat rasm; video element hozircha rad etiladi). Avtomatik tanlov 10 tagacha. */
+export const THREADS_CAROUSEL_MIN = 2;
+export const THREADS_CAROUSEL_MAX = 20;
+export const THREADS_CAROUSEL_AUTO_MAX = 10;
+/** Threads "Mavzu tegi" (`topic_tag`) uzunligi: 1..50 belgi. */
+export const THREADS_TOPIC_TAG_MAX = 50;
+
+/** Karusel elementlari soni chegarasi provayder bo'yicha (Instagram va Threads: 2..20). */
+export function carouselBounds(provider: DistributionProviderId): { min: number; max: number; autoMax: number } {
+  if (provider === "threads") return { min: THREADS_CAROUSEL_MIN, max: THREADS_CAROUSEL_MAX, autoMax: THREADS_CAROUSEL_AUTO_MAX };
+  return { min: INSTAGRAM_CAROUSEL_MIN, max: INSTAGRAM_CAROUSEL_MAX, autoMax: INSTAGRAM_CAROUSEL_AUTO_MAX };
+}
 
 const LengthSchema = z.enum(DISTRIBUTION_LENGTHS);
 const PlacementSchema = z.enum(DISTRIBUTION_LINK_PLACEMENTS);
@@ -105,11 +117,11 @@ function stripUndefined<T extends object>(o: T): T {
 /** Matn chegaralari (API provayderlarining `limits.textMax` bilan bir xil; API testi tengligini tekshiradi). */
 export const SOCIAL_TEXT_LIMITS: Record<Exclude<DistributionProviderId, "github">, number> = { linkedin: 3000, x: 280, threads: 500, instagram: 2200 };
 
-/** Har provayder uchun ruxsat etilgan havola joylari. `reply` (birinchi izoh/javob) 3–4-fazada qo'shiladi. */
+/** Har provayder uchun ruxsat etilgan havola joylari. `reply` — asosiy postga javob (Threads: 3-faza; `threads_manage_replies` kerak). */
 export const PROVIDER_LINK_PLACEMENTS: Record<DistributionProviderId, readonly DistributionLinkPlacement[]> = {
   linkedin: ["text", "card", "none"],
   x: ["text", "none"],
-  threads: ["text", "attachment", "none"],
+  threads: ["text", "attachment", "reply", "none"],
   instagram: ["text", "bio", "none"],
   github: ["none"],
 };
@@ -146,22 +158,24 @@ export function validateDistributionOptions(provider: DistributionProviderId, o:
     return `Havola joyi «${o.link.placement}» bu kanalda qo'llanmaydi (ruxsat: ${PROVIDER_LINK_PLACEMENTS[provider].join(", ")})`;
   }
   if (provider === "instagram" && o.hashtags.max > INSTAGRAM_HASHTAG_LIMIT) return `Instagram: ko'pi bilan ${INSTAGRAM_HASHTAG_LIMIT} ta hashtag (ko'pi ishlamaydi)`;
-  if (o.thread?.enabled && provider !== "x") return "Zanjir (thread) rejimi faqat X uchun";
-  if (o.thread?.numbering && provider !== "x") return "Zanjir raqamlash faqat X uchun";
-  return validateMediaOptions(o.media);
+  if (o.thread?.enabled && provider !== "x" && provider !== "threads") return "Zanjir (thread) rejimi faqat X va Threads uchun";
+  if (o.thread?.numbering && provider !== "x" && provider !== "threads") return "Zanjir raqamlash faqat X va Threads uchun";
+  return validateMediaOptions(provider, o.media);
 }
 
 /**
  * `media` ning ichki izchilligi (provayderdan mustaqil): karusel 2..20 rasm, video — 0 yoki 1 ta `video` element.
  * `images`da `items` yo'q bo'lsa — postdagi rasmlardan avtomatik tanlanadi (soni API qatlamida tekshiriladi).
- * Qaysi provayderda ruxsat borligi (faqat Instagram) API qatlamida (`unsupportedMediaMessage`).
+ * Karusel soni chegarasi provayderga qarab (`carouselBounds`: Instagram va Threads 2..20); karusel elementi video bo'lmaydi (hamma provayderda).
+ * Qaysi provayderda media ruxsat borligi (Instagram, Threads) API qatlamida (`unsupportedMediaMessage`).
  */
-function validateMediaOptions(m: DistributionOptions["media"]): string | null {
+function validateMediaOptions(provider: DistributionProviderId, m: DistributionOptions["media"]): string | null {
   const items = m.items ?? [];
   if (m.kind === "images") {
+    const { min, max } = carouselBounds(provider);
     if (m.layout !== "carousel") return "Bir nechta rasm uchun layout «carousel» bo'lishi shart";
-    if (m.items !== undefined && (items.length < INSTAGRAM_CAROUSEL_MIN || items.length > INSTAGRAM_CAROUSEL_MAX)) {
-      return `Karusel uchun ${INSTAGRAM_CAROUSEL_MIN}–${INSTAGRAM_CAROUSEL_MAX} ta rasm kerak (berilgan: ${items.length})`;
+    if (m.items !== undefined && (items.length < min || items.length > max)) {
+      return `Karusel uchun ${min}–${max} ta rasm kerak (berilgan: ${items.length})`;
     }
     if (items.some((i) => i.kind === "video")) return "Karusel elementi video bo'lmaydi (faqat rasm)";
     if (new Set(items.map((i) => i.url)).size !== items.length) return "Karuselda bir rasm ikki marta tanlangan";
@@ -188,7 +202,11 @@ export function imageChoiceToMedia(choice: "auto" | "cover" | "og" | "none"): Di
   return choice === "none" ? { kind: "none", source: "auto" } : { kind: "image", source: choice };
 }
 
-/** Amalda ishlatiladigan havola joyi: Threads'da rasmli postda `link_attachment` ishlamaydi -> havola matnga tushadi. */
+/**
+ * Amalda ishlatiladigan havola joyi. Threads: media (rasm/karusel/video) bor postda `link_attachment` ishlamaydi (faqat TEXT postda)
+ * -> `attachment` matnga tushadi (`text`); `reply` -> `reply` (havola alohida javob postida). Zanjirda (`thread.enabled`) media yo'q bo'lsa
+ * `attachment` saqlanadi: havola OXIRGI TEXT qismga `link_attachment` bo'lib biriktiriladi (`threadsPublishParts`).
+ */
 export function effectiveLinkPlacement(provider: DistributionProviderId, o: DistributionOptions): DistributionLinkPlacement {
   if (!o.link.include) return "none";
   if (provider === "threads" && o.link.placement === "attachment" && o.media.kind !== "none") return "text";
@@ -227,6 +245,9 @@ export const DISTRIBUTION_PRESETS: Record<DistributionProviderId, readonly Distr
     { key: "short-link", label: "Qisqa + havola", description: "Matn va havola kartasi (link_attachment).", options: { length: "s", link: { include: true, placement: "attachment" }, hashtags: { max: 0 }, media: NO_IMG } },
     { key: "medium-image", label: "Rasm + matn", description: "Rasm va o'rta matn; havola matnda.", options: { length: "m", link: { include: true, placement: "text" }, hashtags: { max: 0 }, media: IMG } },
     { key: "long", label: "Uzun", description: "500 gacha uzun matn, havola kartasi.", options: { length: "l", link: { include: true, placement: "attachment" }, hashtags: { max: 0 }, media: NO_IMG } },
+    { key: "carousel", label: "Karusel", description: "Postdagi rasmlar (muqova + matn ichidagi, 10 tagacha) karusel sifatida, kesilmaydi; 2 ta rasm kerak. Havola javob postida (karta); birinchi teg — mavzu tegi.", options: { length: "m", link: { include: true, placement: "reply" }, hashtags: { max: 1 }, media: { kind: "images", source: "auto", layout: "carousel" } } },
+    { key: "video", label: "Video", description: "Postning asosiy videosi; asosiy video kerak. Havola javob postida (karta); birinchi teg — mavzu tegi.", options: { length: "m", link: { include: true, placement: "reply" }, hashtags: { max: 1 }, media: { kind: "video", source: "auto" } } },
+    { key: "chain", label: "Zanjir", description: "Ketma-ket javob postlari zanjiri (ko'pi bilan 10), havola oxirgi postda karta bo'lib; birinchi teg — mavzu tegi.", options: { length: "l", link: { include: true, placement: "attachment" }, hashtags: { max: 1 }, thread: { enabled: true, numbering: false }, media: NO_IMG } },
   ],
   instagram: [
     { key: "short", label: "Qisqa", description: "~300 belgi, 5 hashtag, havolasiz.", options: { length: "s", link: { include: false, placement: "none" }, hashtags: { max: INSTAGRAM_HASHTAG_LIMIT }, media: IMG } },
@@ -260,10 +281,13 @@ export interface SocialPostInput {
 
 export interface SocialVariant {
   text: string;
-  /** Faqat X zanjiri: bo'laklar (matn `---` ajratgichlari bilan shulardan yig'ilgan). */
+  /** X va Threads zanjiri: bo'laklar (matn `---` ajratgichlari bilan shulardan yig'ilgan). */
   threadParts: string[] | null;
   linkPlacement: DistributionLinkPlacement;
+  /** Matnga yozilgan hashtag'lar (Threads'da hech qachon: u `topicTag` ishlatadi). */
   hashtags: string[];
+  /** Faqat Threads: `topic_tag` (`hashtags.max > 0` bo'lsa va postda teg bo'lsa), aks holda `null`. */
+  topicTag: string | null;
   /** Havola (URL) matnning o'zida bormi. */
   urlInText: boolean;
 }
@@ -295,6 +319,18 @@ export function toHashtag(tag: string): string | null {
   const word = parts.map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join("");
   if (/^\p{N}+$/u.test(word)) return null;
   return `#${word}`;
+}
+
+/**
+ * Threads `topic_tag`: postning BIRINCHI tegi; `#` boshidan olinadi, `.` va `&` (Meta taqiqlagan) o'chiriladi, kesiladi,
+ * ko'pi bilan `THREADS_TOPIC_TAG_MAX` (50) belgi (grafema chegarasida); bo'sh qolsa `null`.
+ */
+export function toThreadsTopicTag(tags: readonly string[]): string | null {
+  const first = tags[0];
+  if (first === undefined) return null;
+  const cleaned = first.normalize("NFC").replace(/^[\s#]+/u, "").replace(/[.&]/g, "").replace(/\s+/gu, " ").trim();
+  const tag = graphemes(cleaned).slice(0, THREADS_TOPIC_TAG_MAX).join("").trim();
+  return tag || null;
 }
 
 export function toHashtags(tags: readonly string[], max: number): string[] {
@@ -497,10 +533,14 @@ const FOLLOW_PHRASE = "To'liq maqola:";
 const BIO_PHRASE = "Havola profil havolasida (bio).";
 
 function composeTail(provider: DistributionProviderId, post: SocialPostInput, o: DistributionOptions, placement: DistributionLinkPlacement, withTags: boolean): { text: string; hashtags: string[]; urlInText: boolean } {
-  const hashtags = withTags ? toHashtags(post.tags, o.hashtags.max) : [];
+  // Threads: hashtag matnga yozilmaydi (Meta `topic_tag` afzal) — `SocialVariant.topicTag`.
+  const hashtags = withTags && provider !== "threads" ? toHashtags(post.tags, o.hashtags.max) : [];
   const link = placement === "text" ? post.url : placement === "bio" ? BIO_PHRASE : "";
-  void provider;
   return { text: [hashtags.join(" "), link].filter(Boolean).join("\n\n"), hashtags, urlInText: placement === "text" };
+}
+
+function topicTagFor(provider: DistributionProviderId, post: SocialPostInput, o: DistributionOptions): string | null {
+  return provider === "threads" && o.hashtags.max > 0 ? toThreadsTopicTag(post.tags) : null;
 }
 
 function buildSingle(provider: Exclude<DistributionProviderId, "github">, post: SocialPostInput, o: DistributionOptions, placement: DistributionLinkPlacement): SocialVariant {
@@ -578,16 +618,22 @@ function buildSingle(provider: Exclude<DistributionProviderId, "github">, post: 
   }
   let text = [body, tail.text].filter(Boolean).join("\n\n");
   if (measure(text) > limit) text = truncateSocialText(text, limit, measure);
-  return { text, threadParts: null, linkPlacement: placement, hashtags: tail.hashtags, urlInText: tail.urlInText && text.includes(post.url) };
+  return { text, threadParts: null, linkPlacement: placement, hashtags: tail.hashtags, topicTag: topicTagFor(provider, post, o), urlInText: tail.urlInText && text.includes(post.url) };
 }
 
-function buildXThread(post: SocialPostInput, o: DistributionOptions, placement: DistributionLinkPlacement): SocialVariant {
+/**
+ * Zanjir (X yoki Threads): provayderning o'lchovi, chegarasi va bo'laklar soni bilan. X: " i/n" <= 5 vazn, ko'pi bilan 8 bo'lak;
+ * Threads: " i/n" <= 6 (10/10), ko'pi bilan `THREADS_CHAIN_MAX_PARTS`. Havola `text` bo'lsa oxirgi bo'lakda "To'liq maqola: URL";
+ * Threads'da `attachment` bo'lsa oxirgi bo'lakka matnsiz (`link_attachment`, `threadsPublishParts`); hashtag Threads'da yozilmaydi.
+ */
+function buildThreadChain(provider: "x" | "threads", post: SocialPostInput, o: DistributionOptions, placement: DistributionLinkPlacement): SocialVariant {
   const norm = normalizeUzbekApostrophes;
-  const limit = SOCIAL_TEXT_LIMITS.x;
+  const limit = SOCIAL_TEXT_LIMITS[provider];
   const numbering = o.thread?.numbering === true;
-  // " i/n" (<= 5 belgi, vazn 5): raqamlash yoqilgan bo'lsa har bir bo'lakdan ajratib qo'yiladi.
-  const partLimit = limit - (numbering ? 5 : 0);
-  const measure: Measure = (s) => measureSocialText("x", s);
+  // Raqamlash yoqilgan bo'lsa har bir bo'lakdan " i/n" uchun joy ajratib qo'yiladi.
+  const partLimit = limit - (numbering ? (provider === "x" ? 5 : 6) : 0);
+  const maxPartsOut = provider === "x" ? 8 : THREADS_CHAIN_MAX_PARTS;
+  const measure: Measure = (s) => measureSocialText(provider, s);
   const title = norm(post.title.trim());
   const excerpt = post.excerpt ? norm(post.excerpt.trim()) : "";
   const maxMiddle = o.length === "s" ? 2 : o.length === "m" ? 4 : 6;
@@ -626,30 +672,60 @@ function buildXThread(post: SocialPostInput, o: DistributionOptions, placement: 
     if (acc && middle.length < maxMiddle) middle.push(acc);
   }
 
-  const hashtags = toHashtags(post.tags, o.hashtags.max);
+  const hashtags = provider === "threads" ? [] : toHashtags(post.tags, o.hashtags.max);
   const closing: string[] = [];
   if (placement === "text") closing.push(`${FOLLOW_PHRASE} ${post.url}`);
   if (hashtags.length > 0) closing.push(hashtags.join(" "));
   let last = closing.join("\n\n");
   if (last && measure(last) > partLimit) last = placement === "text" ? `${FOLLOW_PHRASE} ${post.url}` : "";
   if (last && measure(last) > partLimit) last = post.url;
-  const parts = [first, ...middle.slice(0, maxMiddle), ...(last ? [last] : [])].slice(0, 8);
+  const parts = [first, ...middle.slice(0, maxMiddle), ...(last ? [last] : [])].slice(0, maxPartsOut);
   const text = parts.join("\n\n---\n\n");
-  return { text, threadParts: parts, linkPlacement: placement, hashtags: last.includes("#") ? hashtags : [], urlInText: placement === "text" && last.includes(post.url) };
+  return { text, threadParts: parts, linkPlacement: placement, hashtags: last.includes("#") ? hashtags : [], topicTag: topicTagFor(provider, post, o), urlInText: placement === "text" && last.includes(post.url) };
 }
 
 /**
  * Variant matnini deterministik quradi. Natija provayderning o'z o'lchovida chegaradan oshmaydi (tekshiruv: `social-variants.test.ts`).
- * X zanjir rejimida matn `---` ajratgichli bo'laklardan iborat (`splitXThread` bilan mos).
+ * X va Threads zanjir rejimida matn `---` ajratgichli bo'laklardan iborat (`splitXThread` / `splitThreadsChain` bilan mos).
  */
 export function buildSocialVariant(provider: DistributionProviderId, post: SocialPostInput, options: DistributionOptions): SocialVariant {
-  if (provider === "github") return { text: "", threadParts: null, linkPlacement: "none", hashtags: [], urlInText: false };
+  if (provider === "github") return { text: "", threadParts: null, linkPlacement: "none", hashtags: [], topicTag: null, urlInText: false };
   const placement = effectiveLinkPlacement(provider, options);
-  if (provider === "x" && options.thread?.enabled) return buildXThread(post, options, placement);
+  if ((provider === "x" || provider === "threads") && options.thread?.enabled) return buildThreadChain(provider, post, options, placement);
   return buildSingle(provider, post, options, placement);
 }
 
 /** Zanjir bo'laklari sonini tekshirish uchun yordamchi (X). */
 export function xThreadPartCount(text: string, numbering: boolean): number {
   return splitXThread(text, { numbering, maxParts: X_THREAD_MAX_PARTS }).count;
+}
+
+export interface ThreadsPublishPart {
+  text: string;
+  /** `link_attachment` URL'i (faqat TEXT post/javobda ishlaydi) yoki `null`. */
+  linkAttachment: string | null;
+}
+
+/**
+ * Threads yuborish bo'laklari (SOF, deterministik): `parts[0]` — asosiy post, qolganlari — ketma-ket javoblar (`reply_to_id`).
+ * Web ko'rinishi (preview) va API runner'i AYNAN shu funksiyadan foydalanadi; `text` — muzlatilgan variant matni.
+ *
+ *  - Bo'laklar: `options.thread.enabled` bo'lsa `splitThreadsChain(text, {numbering})`, aks holda butun matn bitta post.
+ *    Matn bo'sh bo'lsa (bo'laklar yo'q) `[]` qaytadi.
+ *  - Havola joyi `effectiveLinkPlacement` bo'yicha; `hasMedia` (haqiqatda media bor) bo'lsa `attachment` ham `text` hisoblanadi
+ *    (matnda allaqachon URL bor, `link_attachment` qo'shilmaydi).
+ *  - `attachment`: OXIRGI bo'lakka `linkAttachment = postUrl` (zanjirda oxirgi TEXT javob; bitta postda — o'sha post, media bo'lmaganda).
+ *  - `reply`: oxiriga qo'shimcha javob bo'lagi: matni "To'liq maqola:", `linkAttachment = postUrl`. Bu bo'lak `THREADS_CHAIN_MAX_PARTS`
+ *    sanog'iga kirmaydi (preflight uni hisobga olishi kerak).
+ *  - `text`/`none`/boshqa joy yoki `link.include = false` yoki `postUrl` bo'sh: `linkAttachment` hammasida `null`.
+ */
+export function threadsPublishParts(text: string, options: DistributionOptions, postUrl: string, hasMedia: boolean): ThreadsPublishPart[] {
+  const texts = options.thread?.enabled ? splitThreadsChain(text, { numbering: options.thread.numbering }).parts.map((p) => p.text) : text.trim() ? [text] : [];
+  if (texts.length === 0) return [];
+  let placement = effectiveLinkPlacement("threads", options);
+  if (hasMedia && placement === "attachment") placement = "text";
+  const url = postUrl.trim();
+  const parts: ThreadsPublishPart[] = texts.map((t, i) => ({ text: t, linkAttachment: placement === "attachment" && url && i === texts.length - 1 ? url : null }));
+  if (placement === "reply" && url) parts.push({ text: FOLLOW_PHRASE, linkAttachment: url });
+  return parts;
 }

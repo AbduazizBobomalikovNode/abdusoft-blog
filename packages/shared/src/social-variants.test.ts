@@ -10,16 +10,20 @@ import {
   findDistributionPreset,
   INSTAGRAM_CAROUSEL_MAX,
   INSTAGRAM_HASHTAG_LIMIT,
+  THREADS_CAROUSEL_MAX,
+  THREADS_CAROUSEL_MIN,
   mediaToImageChoice,
   mergeDistributionOptions,
   normalizeUzbekApostrophes,
   socialBlocksFromDoc,
   SOCIAL_TEXT_LIMITS,
+  threadsPublishParts,
   toHashtags,
+  toThreadsTopicTag,
   validateDistributionOptions,
   type SocialPostInput,
 } from "./social-variants.js";
-import { splitXThread, X_THREAD_MAX_PARTS } from "./x-thread.js";
+import { splitThreadsChain, splitXThread, THREADS_CHAIN_MAX_PARTS, X_THREAD_MAX_PARTS } from "./x-thread.js";
 
 const URL = "https://blog.example.test/maqola-slug";
 const paragraph = (n: number) => `Bu ${n}-xatboshi: Node.js va sun'iy intellekt haqida ancha uzun, batafsil matn. Ikkinchi gap ham bor va u ham yetarlicha uzun. Uchinchi gap esa oxirida keladi!`;
@@ -49,10 +53,11 @@ describe("every preset x sample post stays within the provider limit (own measur
           expect(v.text.length).toBeGreaterThan(0);
           if (preset.options.thread?.enabled) {
             // Zanjir: har bir bo'lak alohida chegarada; umumiy matn `---` bilan yig'ilgan.
-            const split = splitXThread(v.text, { numbering: preset.options.thread.numbering });
+            const numbering = preset.options.thread.numbering;
+            const split = provider === "threads" ? splitThreadsChain(v.text, { numbering }) : splitXThread(v.text, { numbering });
             expect(split.anyOver, v.text).toBe(false);
             expect(split.tooMany).toBe(false);
-            expect(split.count).toBeLessThanOrEqual(8);
+            expect(split.count).toBeLessThanOrEqual(provider === "threads" ? THREADS_CHAIN_MAX_PARTS : 8);
             expect(split.count).toBeLessThanOrEqual(X_THREAD_MAX_PARTS);
             expect(v.threadParts).not.toBeNull();
           } else {
@@ -198,6 +203,9 @@ describe("options schema and rules", () => {
     expect(validateDistributionOptions("x", { ...li, link: { include: true, placement: "reply" } })).toMatch(/reply/);
     expect(validateDistributionOptions("instagram", { ...li, link: { include: false, placement: "none" }, hashtags: { max: 6 } })).toMatch(/5/);
     expect(validateDistributionOptions("linkedin", { ...li, thread: { enabled: true, numbering: false } })).toMatch(/X/);
+    expect(validateDistributionOptions("instagram", { ...li, link: { include: false, placement: "none" }, thread: { enabled: false, numbering: true } })).toMatch(/X/);
+    expect(validateDistributionOptions("threads", { ...li, link: { include: true, placement: "reply" }, thread: { enabled: true, numbering: true } })).toBeNull();
+    expect(validateDistributionOptions("x", { ...li, link: { include: true, placement: "text" }, thread: { enabled: true, numbering: true } })).toBeNull();
     expect(validateDistributionOptions("github", li)).not.toBeNull();
   });
   it("merge: patch overrides leaf fields only", () => {
@@ -289,5 +297,148 @@ describe("socialBlocksFromDoc and block-based variants", () => {
   it("without blocks it falls back to the flat contentText", () => {
     const { text } = buildSocialVariant("instagram", { ...post, blocks: undefined }, opts("instagram", "m"));
     expect(text).toContain("eski yassi");
+  });
+});
+
+describe("Threads: presets, placements, topic tag and media rules", () => {
+  const post = POSTS.normal!;
+  const threadsOptions = (key: string) => findDistributionPreset("threads", key)!.options;
+
+  it("presets: carousel, video and chain exist with the planned options", () => {
+    expect(DISTRIBUTION_PRESETS.threads.map((p) => p.key)).toEqual(["short-link", "medium-image", "long", "carousel", "video", "chain"]);
+    expect(threadsOptions("carousel")).toMatchObject({ link: { include: true, placement: "reply" }, media: { kind: "images", layout: "carousel" } });
+    expect(threadsOptions("video")).toMatchObject({ link: { include: true, placement: "reply" }, media: { kind: "video" } });
+    expect(threadsOptions("chain")).toMatchObject({ length: "l", link: { include: true, placement: "attachment" }, thread: { enabled: true, numbering: false } });
+  });
+  it("every Threads preset x sample post: every part <= 500 units and no hashtags in the text", () => {
+    for (const preset of DISTRIBUTION_PRESETS.threads) {
+      for (const [name, p] of Object.entries(POSTS)) {
+        const v = buildSocialVariant("threads", p, preset.options);
+        const parts = v.threadParts ?? [v.text];
+        for (const part of parts) expect(measureSocialText("threads", part), `${preset.key}/${name}`).toBeLessThanOrEqual(500);
+        expect(v.hashtags).toEqual([]);
+        expect(v.text).not.toMatch(/(^|\s)#[\p{L}\p{N}]/u);
+      }
+    }
+  });
+  it("chain preset: several parts, link is NOT in the text (goes to link_attachment on the last part)", () => {
+    const v = buildSocialVariant("threads", post, threadsOptions("chain"));
+    expect(v.threadParts!.length).toBeGreaterThanOrEqual(3);
+    expect(v.threadParts!.length).toBeLessThanOrEqual(THREADS_CHAIN_MAX_PARTS);
+    expect(v.text).not.toContain(URL);
+    expect(v.linkPlacement).toBe("attachment");
+    expect(v.urlInText).toBe(false);
+  });
+  it("chain with text placement puts the link in the last part", () => {
+    const v = buildSocialVariant("threads", post, { ...threadsOptions("chain"), link: { include: true, placement: "text" } });
+    expect(v.threadParts![v.threadParts!.length - 1]).toContain(URL);
+    expect(v.threadParts!.slice(0, -1).some((p) => p.includes(URL))).toBe(false);
+  });
+  it("effectiveLinkPlacement: media + attachment -> text; reply stays reply; chain without media keeps attachment", () => {
+    const short = threadsOptions("short-link");
+    expect(effectiveLinkPlacement("threads", short)).toBe("attachment");
+    expect(effectiveLinkPlacement("threads", { ...short, media: { kind: "image", source: "auto" } })).toBe("text");
+    expect(effectiveLinkPlacement("threads", { ...short, media: { kind: "video", source: "auto" } })).toBe("text");
+    expect(effectiveLinkPlacement("threads", threadsOptions("carousel"))).toBe("reply");
+    expect(effectiveLinkPlacement("threads", threadsOptions("video"))).toBe("reply");
+    expect(effectiveLinkPlacement("threads", threadsOptions("chain"))).toBe("attachment");
+    expect(effectiveLinkPlacement("threads", { ...threadsOptions("carousel"), link: { include: false, placement: "reply" } })).toBe("none");
+  });
+  it("reply placement: URL is not in the main text", () => {
+    const v = buildSocialVariant("threads", post, threadsOptions("carousel"));
+    expect(v.text).not.toContain(URL);
+    expect(v.linkPlacement).toBe("reply");
+  });
+  it("reply placement is allowed on Threads only", () => {
+    const li = defaultDistributionOptions("linkedin");
+    expect(validateDistributionOptions("threads", { ...li, link: { include: true, placement: "reply" } })).toBeNull();
+    expect(validateDistributionOptions("instagram", { ...li, link: { include: true, placement: "reply" } })).toMatch(/reply/);
+    expect(validateDistributionOptions("linkedin", { ...li, link: { include: true, placement: "reply" } })).toMatch(/reply/);
+  });
+
+  it("toThreadsTopicTag: first tag, strips #, removes . and &, trims, <= 50 chars, null when empty", () => {
+    expect(toThreadsTopicTag(["node-js", "ai"])).toBe("node-js");
+    expect(toThreadsTopicTag(["#Node.js & Co"])).toBe("Nodejs Co");
+    expect(toThreadsTopicTag(["  ##AI  "])).toBe("AI");
+    expect(toThreadsTopicTag(["x".repeat(80)])).toBe("x".repeat(50));
+    expect(Array.from(toThreadsTopicTag(["😀".repeat(60)])!)).toHaveLength(50);
+    expect(toThreadsTopicTag([])).toBeNull();
+    expect(toThreadsTopicTag(["."])).toBeNull();
+    expect(toThreadsTopicTag(["#&."])).toBeNull();
+    expect(toThreadsTopicTag(["", "second"])).toBeNull();
+  });
+  it("topicTag follows hashtags.max > 0 (any positive value counts as enabled) and only for Threads", () => {
+    const base = threadsOptions("short-link");
+    expect(buildSocialVariant("threads", post, { ...base, hashtags: { max: 0 } }).topicTag).toBeNull();
+    expect(buildSocialVariant("threads", post, { ...base, hashtags: { max: 1 } }).topicTag).toBe("node-js");
+    expect(buildSocialVariant("threads", post, { ...base, hashtags: { max: 5 } }).topicTag).toBe("node-js");
+    expect(buildSocialVariant("threads", POSTS.noTags!, { ...base, hashtags: { max: 1 } }).topicTag).toBeNull();
+    expect(buildSocialVariant("x", post, defaultDistributionOptions("x")).topicTag).toBeNull();
+    expect(buildSocialVariant("instagram", post, defaultDistributionOptions("instagram")).topicTag).toBeNull();
+    expect(buildSocialVariant("threads", post, { ...base, hashtags: { max: 5 } }).text).not.toContain("#");
+  });
+
+  it("media validation: Threads carousel 2..20, video items still rejected, video/images allowed", () => {
+    const base = defaultDistributionOptions("threads");
+    const img = (n: number) => ({ url: `https://x.test/${n}.jpg`, kind: "content" as const });
+    const carousel = (items: { url: string; kind: "content" | "video" }[]) => ({ ...base, media: { kind: "images" as const, source: "auto" as const, layout: "carousel" as const, items } });
+    expect(THREADS_CAROUSEL_MIN).toBe(2);
+    expect(THREADS_CAROUSEL_MAX).toBe(20);
+    expect(validateDistributionOptions("threads", { ...base, media: { kind: "images", source: "auto", layout: "carousel" } })).toBeNull();
+    expect(validateDistributionOptions("threads", carousel([img(1), img(2)]))).toBeNull();
+    expect(validateDistributionOptions("threads", carousel(Array.from({ length: 20 }, (_, i) => img(i))))).toBeNull();
+    expect(validateDistributionOptions("threads", carousel([img(1)]))).toMatch(/2/);
+    expect(validateDistributionOptions("threads", carousel(Array.from({ length: 21 }, (_, i) => img(i))))).toMatch(/20/);
+    expect(validateDistributionOptions("threads", carousel([img(1), { url: "https://x.test/v.mp4", kind: "video" }]))).toMatch(/video/i);
+    expect(validateDistributionOptions("threads", { ...base, media: { kind: "video", source: "auto" } })).toBeNull();
+  });
+
+  describe("threadsPublishParts", () => {
+    const o = (key: string) => threadsOptions(key);
+    it("plain post: one part, no link attachment (placement text)", () => {
+      const r = threadsPublishParts("Salom", { ...o("medium-image") }, URL, false);
+      expect(r).toEqual([{ text: "Salom", linkAttachment: null }]);
+    });
+    it("attachment placement without media: link_attachment on the single post", () => {
+      expect(threadsPublishParts("Salom", o("short-link"), URL, false)).toEqual([{ text: "Salom", linkAttachment: URL }]);
+    });
+    it("attachment placement with real media downgrades to text: no attachment", () => {
+      expect(threadsPublishParts("Salom", o("short-link"), URL, true)).toEqual([{ text: "Salom", linkAttachment: null }]);
+      const withImage = { ...o("short-link"), media: { kind: "image", source: "auto" } as const };
+      expect(threadsPublishParts("Salom", withImage, URL, false)).toEqual([{ text: "Salom", linkAttachment: null }]);
+    });
+    it("reply placement: extra reply part with the fixed phrase and link_attachment", () => {
+      expect(threadsPublishParts("Karusel matni", o("carousel"), URL, true)).toEqual([
+        { text: "Karusel matni", linkAttachment: null },
+        { text: "To'liq maqola:", linkAttachment: URL },
+      ]);
+      expect(threadsPublishParts("Video matni", o("video"), URL, true).map((p) => p.linkAttachment)).toEqual([null, URL]);
+    });
+    it("chain with attachment: link_attachment only on the last part", () => {
+      const r = threadsPublishParts("Bir\n---\nIkki\n---\nUch", o("chain"), URL, false);
+      expect(r.map((p) => p.text)).toEqual(["Bir", "Ikki", "Uch"]);
+      expect(r.map((p) => p.linkAttachment)).toEqual([null, null, URL]);
+    });
+    it("chain with numbering, and chain + reply placement appends the reply part after the chain", () => {
+      const n = { ...o("chain"), thread: { enabled: true, numbering: true } };
+      expect(threadsPublishParts("A\n---\nB", n, URL, false).map((p) => p.text)).toEqual(["A 1/2", "B 2/2"]);
+      const r = threadsPublishParts("A\n---\nB", { ...o("chain"), link: { include: true, placement: "reply" } }, URL, false);
+      expect(r.map((p) => p.text)).toEqual(["A", "B", "To'liq maqola:"]);
+      expect(r.map((p) => p.linkAttachment)).toEqual([null, null, URL]);
+    });
+    it("no link, empty url or empty text", () => {
+      expect(threadsPublishParts("A", { ...o("short-link"), link: { include: false, placement: "attachment" } }, URL, false)).toEqual([{ text: "A", linkAttachment: null }]);
+      expect(threadsPublishParts("A", o("carousel"), "", true)).toEqual([{ text: "A", linkAttachment: null }]);
+      expect(threadsPublishParts("  ", o("carousel"), URL, true)).toEqual([]);
+    });
+    it("without thread mode a --- line is not a separator (one post)", () => {
+      expect(threadsPublishParts("A\n---\nB", o("medium-image"), URL, false)).toHaveLength(1);
+    });
+    it("round-trips the built chain variant: parts equal threadParts, attachment on the last", () => {
+      const v = buildSocialVariant("threads", post, o("chain"));
+      const r = threadsPublishParts(v.text, o("chain"), URL, false);
+      expect(r.map((p) => p.text)).toEqual(v.threadParts);
+      expect(r[r.length - 1]!.linkAttachment).toBe(URL);
+    });
   });
 });
