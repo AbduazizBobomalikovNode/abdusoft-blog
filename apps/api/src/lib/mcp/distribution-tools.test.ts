@@ -688,6 +688,50 @@ describe("variants: presets, choices, options", () => {
       expect(mock.calls).toHaveLength(0);
     });
 
+    it("threads: preview returns media, threadsParts and topicTag; presets list carousel/video/chain; X keeps threadParts only", async () => {
+      const post = await fx.insertPost({ coverUrl: `${HOST}/cover.jpg`, contentJson: doc(`${HOST}/a.jpg`, `${HOST}/b.jpg`), mainVideo: VIDEO });
+      await db.insert(s.tags).values({ name: "Mobil", slug: "mobil" }).onConflictDoNothing();
+      const [tag] = await db.select().from(s.tags);
+      await db.insert(s.postTags).values({ postId: post.id, tagId: tag!.id });
+      await fx.insertAccount("threads", NOW, { scopes: ["threads_basic", "threads_content_publish", "threads_manage_replies"] });
+      const car = await ok("preview_distribution", { post_id: post.id, channel: "threads", preset_key: "carousel" });
+      expect(car.media).toMatchObject({ kind: "images", layout: "carousel" });
+      expect(car.media.items.map((i: Json) => i.url)).toEqual([`${HOST}/cover.jpg`, `${HOST}/a.jpg`, `${HOST}/b.jpg`]);
+      expect(Array.isArray(car.threadsParts)).toBe(true);
+      expect(car.threadsParts.length).toBeGreaterThan(1);
+      expect(car.threadsParts[0]).toMatchObject({ n: 1 });
+      expect(car.threadsParts.at(-1).linkAttachment).toContain(post.slug);
+      expect(car.topicTag).toBe("Mobil");
+      expect(car.untrustedFields).toEqual(expect.arrayContaining(["threadsParts[].text", "topicTag"]));
+      expect(car.threadParts).toBeUndefined();
+      const vid = await ok("preview_distribution", { post_id: post.id, channel: "threads", preset_key: "video" });
+      expect(vid.media).toMatchObject({ kind: "video", video: { url: VIDEO.url } });
+      const chain = await ok("preview_distribution", { post_id: post.id, channel: "threads", preset_key: "chain" });
+      expect(chain.threadsParts.length).toBeGreaterThanOrEqual(1);
+      expect(chain.xThread).toBeUndefined();
+      const presets = await ok("list_distribution_presets", { post_id: post.id, channel: "threads" });
+      expect(presets.presets.map((p: Json) => p.key)).toEqual(expect.arrayContaining(["short-link", "medium-image", "long", "carousel", "video", "chain"]));
+      // X keeps its own block and gets no media/threadsParts.
+      const x = await ok("preview_distribution", { post_id: post.id, channel: "x" });
+      expect(x.media).toBeUndefined();
+      expect(x.threadsParts).toBeUndefined();
+      expect(await db.select().from(s.distributions)).toHaveLength(0);
+      expect(mock.calls).toHaveLength(0);
+    });
+
+    it("threads: a chain/reply without the threads_manage_replies scope surfaces the dist.scope.replies error and blocks canSend", async () => {
+      const post = await fx.insertPost({ coverUrl: `${HOST}/cover.jpg`, contentJson: doc(`${HOST}/a.jpg`, `${HOST}/b.jpg`) });
+      await fx.insertAccount("threads", NOW, { scopes: ["threads_basic", "threads_content_publish"] });
+      const j = await ok("preview_distribution", { post_id: post.id, channel: "threads", preset_key: "carousel" });
+      expect(j.canSend).toBe(false);
+      expect(j.checks.find((c: Json) => c.title === "Javob yozish ruxsati")).toMatchObject({ status: "error" });
+      expect(j.errors).toBeGreaterThan(0);
+      const dry = await ok("send_distribution", { post_id: post.id, channel: "threads", expected_updated_at: post.updatedAt.toISOString(), preset_key: "carousel", dry_run: true });
+      expect(dry.canSend).toBe(false);
+      expect(JSON.stringify(dry)).toMatch(/javob yozish ruxsati yo'q/);
+      expect(await db.select().from(s.distributions)).toHaveLength(0);
+    });
+
     it("images/video on a non-Instagram channel are refused with the validation text; the options description documents the media fields", async () => {
       const post = await fx.insertPost({ mainVideo: VIDEO });
       await fx.insertAccount("linkedin", NOW);
@@ -699,7 +743,10 @@ describe("variants: presets, choices, options", () => {
       const tools = (await mcpCall(app, full, "tools/list")).body.result.tools as Json[];
       const preview = (tools).find((t) => t.name === "preview_distribution");
       const desc = preview.inputSchema.properties.options.description as string;
-      expect(desc).toMatch(/Instagram ONLY/);
+      expect(desc).toMatch(/Instagram and Threads/);
+      expect(desc).toMatch(/threads_manage_replies/);
+      expect(desc).toMatch(/THREADS CHAIN/);
+      expect(desc).toMatch(/topicTag/);
       expect(desc).toMatch(/2\.\.20/);
       expect(desc).toMatch(/media\.available/);
       expect(await db.select().from(s.distributions)).toHaveLength(0);
