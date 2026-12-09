@@ -63,6 +63,11 @@ describe("distribution plan helpers", () => {
     expect(lines[0]).toMatchObject({ state: "waiting", scheduledAt: null });
   });
 
+  it("shows an Instagram container still processing as such, not as plain scheduled", () => {
+    const lines = planSummaryLines([item({ provider: "instagram", status: "scheduled", planDelayMinutes: 0, lastErrorKind: "processing" })], () => "Instagram");
+    expect(lines[0]).toMatchObject({ state: "scheduled", stateLabel: "Instagram videoni tayyorlamoqda" });
+  });
+
   it("prefers the active row over an older sent one", () => {
     const lines = planSummaryLines(
       [item({ provider: "x", status: "sent", planDelayMinutes: 5 }), item({ provider: "x", status: "scheduled", planDelayMinutes: 30, scheduledAt: "2026-11-26T10:30:00Z" })],

@@ -16,10 +16,12 @@ describe("migration 0025 distribution options", () => {
   it("is additive: adds the new columns/table and turns every is_primary row into a 'version' choice", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mig0024-"));
     fs.cpSync(drizzleDir, tmp, { recursive: true });
-    fs.rmSync(path.join(tmp, `${TAG}.sql`));
+    // 0025 va undan keyingi HAMMA migratsiyalar olib tashlanadi (keyingilari qo'shilsa ham test ishlayveradi).
     const journalPath = path.join(tmp, "meta/_journal.json");
     const journal = JSON.parse(fs.readFileSync(journalPath, "utf8")) as { entries: Array<{ tag: string }> };
-    journal.entries = journal.entries.filter((e) => e.tag !== TAG);
+    const isLater = (tag: string) => Number.parseInt(tag.slice(0, 4), 10) >= 25;
+    for (const e of journal.entries) if (isLater(e.tag)) fs.rmSync(path.join(tmp, `${e.tag}.sql`));
+    journal.entries = journal.entries.filter((e) => !isLater(e.tag));
     fs.writeFileSync(journalPath, JSON.stringify(journal));
 
     const client = new PGlite();

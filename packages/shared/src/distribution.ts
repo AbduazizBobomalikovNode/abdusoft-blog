@@ -1,4 +1,4 @@
-import type { ChannelCheck } from "./dto.js";
+import type { ChannelCheck, ChannelPostImageOption } from "./dto.js";
 import type { DistributionOptions, DistributionOptionsPatch } from "./social-variants.js";
 
 /**
@@ -39,6 +39,8 @@ export type DistributionErrorKindDto =
   | "outcome_unknown"
   | "refresh_ambiguous"
   | "not_supported"
+  /** Instagram Reels/karusel konteyneri hali tayyorlanmoqda (IN_PROGRESS): xato emas, keyinroq qayta tekshiriladi. */
+  | "processing"
   | "plan_invalid"
   | "internal";
 
@@ -256,6 +258,39 @@ export interface DistributionImagePreview {
   error: string | null;
 }
 
+/** Tayyorlangan karusel elementi (yoki Reel muqovasi): ko'rsatish va tekshiruv uchun o'lchamlar. */
+export interface DistributionMediaItemPreview {
+  url: string;
+  kind: "cover" | "og" | "content" | "video";
+  width: number | null;
+  height: number | null;
+  sizeBytes: number | null;
+  /** Tayyorlab bo'lmasa sababi. */
+  error: string | null;
+}
+
+export interface DistributionMediaVideoPreview {
+  url: string;
+  posterUrl: string | null;
+  width: number;
+  height: number;
+  seconds: number;
+  /** Hajm ma'lum bo'lsa (blogning o'z saqlashidagi yuklangan fayl); aks holda `null`. */
+  sizeBytes: number | null;
+}
+
+/** Variantning media qismi (2-faza): tanlangan elementlar, postda mavjud rasmlar va asosiy video xulosasi. */
+export interface DistributionMediaPreview {
+  kind: "none" | "image" | "images" | "video";
+  layout: "single" | "carousel" | null;
+  /** `images`: karusel elementlari (birinchi element nisbatiga kesilgan); `video`: bo'lsa — muqova (JPEG) bitta element. */
+  items: DistributionMediaItemPreview[];
+  /** Postdagi tanlanishi mumkin rasmlar (muqova + matn ichidagi, hujjat tartibida). */
+  available: ChannelPostImageOption[];
+  /** Postning asosiy videosi (bo'lsa). */
+  video: DistributionMediaVideoPreview | null;
+}
+
 export interface DistributionPreviewResponse {
   provider: DistributionProviderId;
   postId: string;
@@ -271,6 +306,8 @@ export interface DistributionPreviewResponse {
   image: DistributionImagePreview;
   imageChoice: DistributionImageChoice;
   linkMode: DistributionLinkMode | null;
+  /** Media (karusel/Reel ma'lumotlari bilan); GitHub uchun `null`. */
+  media: DistributionMediaPreview | null;
   /** Amalda qo'llangan variant sozlamalari (yo'q — eski standart shablon) va qaysi manbadan. */
   options: DistributionOptions | null;
   presetKey: string | null;

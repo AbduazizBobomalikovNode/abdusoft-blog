@@ -1,5 +1,5 @@
 import type { ChannelCheck } from "@blog/shared";
-import type { PartialRefs } from "./errors.js";
+import type { PartialRefs, PublishStep } from "./errors.js";
 import type { ProviderDeps } from "./http.js";
 import type { TokenPolicy, TokenStatus } from "./token-status.js";
 
@@ -140,6 +140,30 @@ export interface RenderOptions {
   maxHashtags?: number;
 }
 
+/** Karusel elementi (preflight): tayyor JPEG va uning ommaviy URL'i. */
+export interface PreflightCarouselItem extends ImageMeta {
+  imageUrl: string;
+  alt?: string;
+}
+
+/** Instagram media rejimlari (preflight): karusel (2–20 rasm) yoki Reel (post videosi). Provayder tekshiruvlari 2-bosqichda. */
+export type PreflightMedia =
+  | { kind: "carousel"; items: readonly PreflightCarouselItem[] }
+  | {
+      kind: "reel";
+      videoUrl: string;
+      /** Soniyalarda (`mainVideo.seconds`). */
+      seconds: number;
+      width: number;
+      height: number;
+      /** Hajm (bayt); noma'lum bo'lsa `null`. */
+      sizeBytes: number | null;
+      mime: string;
+      /** Tayyor muqova (JPEG) bo'lsa; bo'lmasa Instagram birinchi kadrni oladi. */
+      cover?: PreflightCarouselItem;
+      shareToFeed: true;
+    };
+
 export interface PreflightInput {
   post: DistributionPost;
   /** Caller bergan matn; bo'lmasa `renderDefaultText` ishlatiladi. */
@@ -153,7 +177,14 @@ export interface PreflightInput {
   currentReadme?: string;
   /** X: zanjir (thread) rejimi — yoqilgan bo'lsa matn bitta tvit emas, `splitXThread` bo'laklari sifatida tekshiriladi. Boshqalar e'tiborsiz qoldiradi. */
   xThread?: { enabled: boolean; numbering: boolean };
+  /** Instagram: karusel yoki Reel (`image`/`imageUrl` o'rniga). Boshqalar e'tiborsiz qoldiradi. */
+  media?: PreflightMedia;
 }
+
+/** Instagram yuborish media'si: karusel (child konteynerlar) yoki Reel. */
+export type PublishMedia =
+  | { kind: "carousel"; items: readonly { imageUrl: string; alt?: string }[] }
+  | { kind: "reel"; videoUrl: string; coverUrl?: string; shareToFeed: true };
 
 export interface PublishInput {
   post: DistributionPost;
@@ -177,6 +208,15 @@ export interface PublishInput {
    * muvaffaqiyatli tvitdan keyin (yangi id ro'yxati bilan) chaqiriladi — chaqiruvchi uni darhol saqlaydi.
    */
   thread?: { parts: readonly string[]; posted: readonly string[]; onProgress?: (postedIds: readonly string[]) => Promise<void> };
+  /** Instagram: karusel/Reel (`imageUrl` o'rniga). */
+  media?: PublishMedia;
+  /** Instagram: oldingi urinishning oxirgi qayd etilgan bosqichi (`claim` uni tozalashdan OLDIN). `publish` bo'lsa natija noma'lum: eski resume mos kelmasa ham qayta yaratilmaydi. */
+  resumeStep?: PublishStep;
+  /**
+   * Ko'p bosqichli yuborishda (Instagram karusel/Reel) har bosqichdan keyin chaqiriladi: chaqiruvchi `step` va shu paytgacha TAYYOR narsalarni
+   * (`partial`) darhol saqlaydi (qayta ishga tushganda resume uchun).
+   */
+  onProgress?: (step: PublishStep, partial: PartialRefs) => Promise<void>;
 }
 
 export interface PublishResult {

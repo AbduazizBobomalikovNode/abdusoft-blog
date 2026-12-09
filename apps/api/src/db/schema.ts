@@ -727,7 +727,7 @@ export const distributionImages = pgTable(
     postId: uuid("post_id")
       .notNull()
       .references(() => posts.id, { onDelete: "cascade" }),
-    /** `cover` | `og`. */
+    /** `cover` | `og` | `content` | `reel_cover`. */
     sourceKind: text("source_kind").notNull(),
     sourceUrl: text("source_url").notNull(),
     /** Tayyor JPEG baytlarining SHA-256 xeshi — bir xil rasm qayta saqlanmaydi. */
@@ -738,6 +738,8 @@ export const distributionImages = pgTable(
     height: integer("height").notNull(),
     sizeBytes: integer("size_bytes").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    /** Oxirgi ishlatilgan vaqt: eski keshni tozalash (48 soatdan eski qatorlar, keyingi bosqich) shu bo'yicha; yuborishda yangilanadi. */
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [uniqueIndex("distribution_images_post_fp_idx").on(table.postId, table.fingerprint)],
 );

@@ -8,10 +8,14 @@ import {
   splitXThread,
   validateDistributionOptions,
   variantLinkMode,
+  INSTAGRAM_CAROUSEL_AUTO_MAX,
+  INSTAGRAM_CAROUSEL_MIN,
   X_THREAD_MAX_PARTS,
   type ChannelCheck,
   type DistributionImageChoice,
   type DistributionLinkMode,
+  type DistributionMediaItemPreview,
+  type DistributionMediaPreview,
   type DistributionOptions,
   type DistributionOptionsPatch,
   type DistributionPreviewResponse,
@@ -23,13 +27,28 @@ import { HostClient, asRecord, str } from "../http.js";
 import { X_PRICE_POST_USD, X_PRICE_POST_WITH_URL_USD } from "../providers/x.js";
 import { GITHUB_HOSTS, contentsUrl, githubHeaders, renderReadmeList } from "../providers/github.js";
 import { truncateTo } from "../text.js";
-import type { DistributionProvider, ImageMeta, PreflightInput, ProviderId } from "../types.js";
+import type { DistributionProvider, ImageMeta, PreflightCarouselItem, PreflightInput, PreflightMedia, ProviderId, PublishMedia } from "../types.js";
 import { config } from "../../../config.js";
+import { validateImageSubset } from "../../../telegram/channel-versions.js";
+import { headStored } from "../../media/store.js";
 import { accountSecretsUnreadable, getActiveAccount, toConnected, type AccountRow } from "./accounts.js";
 import { getChoice, getChosenVersion } from "./choices.js";
 import { capabilitiesDto, channelFor } from "./channels.js";
 import { getProvider, providerDeps } from "./env.js";
-import { cachedPublicImageUrl, ensurePublicImageUrl, imageSourcePreview, prepareSocialImage, publicMediaBase, type SocialImageResult } from "./images.js";
+import {
+  cachedPublicImageUrl,
+  ensurePublicImageUrl,
+  imageSourcePreview,
+  ogImageSourceUrl,
+  prepareCarouselImages,
+  prepareReelCover,
+  prepareSocialImage,
+  publicMediaBase,
+  type CarouselSourceItem,
+  type PreparedMediaImage,
+  type SocialImageOk,
+  type SocialImageResult,
+} from "./images.js";
 import { latestPublishedPosts, loadPostForDistribution, toDistributionPost, toSocialPostInput, type LoadedPost } from "./post-source.js";
 import { syncLegacyIntoOptions, unsupportedMediaMessage } from "./variant-options.js";
 import { getActiveDistribution, getLatestSent, toItemDto, type DistributionRow } from "./rows.js";
@@ -75,6 +94,12 @@ export interface ResolvedPlan {
   linkAttachment: boolean | undefined;
   image: SocialImageResult | null;
   imageUrl: string | undefined;
+  /** Variantning media qismi (karusel/Reel tafsilotlari bilan); GitHub uchun null. */
+  media: DistributionMediaPreview | null;
+  /** Instagram karusel yoki Reel tanlangan: bitta rasm (`image`) ishlatilmaydi. */
+  multiMedia: boolean;
+  /** Yuborish uchun tayyor karusel/Reel (faqat `forSend`da to'liq URL'lar bilan; aks holda ko'rish uchun joy tutuvchilar). */
+  publishMedia: PublishMedia | undefined;
   checks: ChannelCheck[];
   errorCount: number;
   warnCount: number;
@@ -160,6 +185,9 @@ export interface PlanCache {
   account?: AccountRow | null;
   /** `prepareSocialImage` natijasi rasm tanlovi bo'yicha. */
   images?: Map<DistributionImageChoice, Promise<SocialImageResult | null>>;
+  /** Karusel rasmlari (element URL'lari bo'yicha) va Reel muqovasi (poster URL'i bo'yicha). */
+  carousel?: Map<string, Promise<PreparedMediaImage[]>>;
+  reelCover?: Map<string, Promise<PreparedMediaImage>>;
 }
 
 export interface ResolvePlanOptions {
@@ -204,7 +232,7 @@ export async function resolvePlan(postId: string, providerId: ProviderId, opts: 
   let variant: SocialVariant | null = null;
   if (options) {
     variant = buildSocialVariant(providerId, toSocialPostInput(post), options);
-    const bad = validateDistributionOptions(providerId, options) ?? unsupportedMediaMessage(options);
+    const bad = validateDistributionOptions(providerId, options) ?? unsupportedMediaMessage(providerId, options);
     if (bad) checks.push(check({ id: "dist.options", group: "config", status: "error", title: "Variant sozlamalari", message: bad }));
   }
   let defaultText = isGithub ? renderReadmeList(latest, config.DISTRIBUTION_GITHUB_README_POSTS) : variant ? variant.text : defaultTextFor(provider, post, linkMode);
@@ -239,7 +267,9 @@ export async function resolvePlan(postId: string, providerId: ProviderId, opts: 
   let image: SocialImageResult | null = null;
   let imageUrl: string | undefined;
   let imageMeta: ImageMeta | undefined;
-  const wantsImage = provider.capabilities.image && imageChoice !== "none";
+  const mediaKind = providerId === "instagram" && options ? options.media.kind : "none";
+  const multiMedia = mediaKind === "images" || mediaKind === "video";
+  const wantsImage = provider.capabilities.image && imageChoice !== "none" && !multiMedia;
   if (wantsImage) {
     if (opts.cache) {
       const images = (opts.cache.images ??= new Map());
@@ -268,6 +298,19 @@ export async function resolvePlan(postId: string, providerId: ProviderId, opts: 
     }
   }
 
+  // --- Karusel / Reel (faqat Instagram) ---
+  let preflightMedia: PreflightMedia | undefined;
+  let publishMedia: PublishMedia | undefined;
+  let mediaItems: DistributionMediaItemPreview[] = [];
+  if (multiMedia && options) {
+    const m = await prepareInstagramMedia(postId, post, options, { forSend: opts.forSend === true, cache: opts.cache });
+    checks.push(...m.checks);
+    preflightMedia = m.preflight;
+    mediaItems = m.items;
+    if (m.preflight?.kind === "carousel") publishMedia = { kind: "carousel", items: m.preflight.items.map((i) => ({ imageUrl: i.imageUrl, ...(i.alt ? { alt: i.alt } : {}) })) };
+    else if (m.preflight?.kind === "reel") publishMedia = { kind: "reel", videoUrl: m.preflight.videoUrl, ...(m.preflight.cover ? { coverUrl: m.preflight.cover.imageUrl } : {}), shareToFeed: true };
+  }
+
   // --- Provayder tekshiruvlari ---
   let currentReadme: string | undefined;
   if (isGithub && opts.live && account && !accountSecretsUnreadable(account)) {
@@ -282,9 +325,11 @@ export async function resolvePlan(postId: string, providerId: ProviderId, opts: 
     ...(imageUrl ? { imageUrl } : {}),
     ...(linkMode ? { linkMode } : {}),
     ...(providerId === "x" ? { xThread: { enabled: xThread, numbering: xThreadNumbering } } : {}),
+    ...(preflightMedia ? { media: preflightMedia } : {}),
     ...(currentReadme !== undefined ? { currentReadme } : {}),
   };
-  checks.push(...provider.preflight(input));
+  // Karusel/Reelda bitta rasm yo'q: provayderning "Rasm majburiy" (media.required) tekshiruvi bu rejimga tegishli emas (provayder darajasidagi karusel/Reel tekshiruvlari 2-bosqichda).
+  checks.push(...provider.preflight(input).filter((c) => !(multiMedia && c.id === "media.required")));
   if (providerId === "x" && options && !text.includes(post.url)) {
     checks.push(check({ id: "config.cost.nolink", group: "config", status: "ok", title: "Narx", message: `Havolasiz post arzon: $${X_PRICE_POST_USD.toFixed(3)} (URL'li post $${X_PRICE_POST_WITH_URL_USD.toFixed(3)}; narx sahifasi bo'yicha, UNVERIFIED)`, value: `$${X_PRICE_POST_USD.toFixed(3)}` }));
   }
@@ -293,7 +338,109 @@ export async function resolvePlan(postId: string, providerId: ProviderId, opts: 
   }
   const errorCount = checks.filter((c) => c.status === "error").length;
   const warnCount = checks.filter((c) => c.status === "warn").length;
-  return { post, provider, providerId, row, account, text, defaultText, edited, imageChoice, linkMode, xThread, xThreadNumbering, options, presetKey: picked.presetKey, variantSource: picked.source, linkAttachment, image, imageUrl, checks, errorCount, warnCount };
+  const media = isGithub ? null : await buildMediaPreview(post, options, imageChoice, image, mediaItems);
+  return { post, provider, providerId, row, account, text, defaultText, edited, imageChoice, linkMode, xThread, xThreadNumbering, options, presetKey: picked.presetKey, variantSource: picked.source, linkAttachment, image, imageUrl, media, multiMedia, publishMedia, checks, errorCount, warnCount };
+}
+
+/** Joriy media sozlamasi: tanlangan elementlar, postdagi rasmlar va asosiy video xulosasi (oldindan ko'rish va MCP uchun). */
+async function buildMediaPreview(post: LoadedPost, options: DistributionOptions | null, imageChoice: DistributionImageChoice, image: SocialImageResult | null, items: DistributionMediaItemPreview[]): Promise<DistributionMediaPreview> {
+  const kind = options ? options.media.kind : imageChoice === "none" ? "none" : "image";
+  let video: DistributionMediaPreview["video"] = null;
+  if (post.mainVideo) {
+    const v = post.mainVideo;
+    const size = kind === "video" && v.key ? await headStored(v.key).catch(() => null) : null;
+    video = { url: v.url, posterUrl: v.posterUrl, width: v.width, height: v.height, seconds: v.seconds, sizeBytes: size?.size ?? null };
+  }
+  const single: DistributionMediaItemPreview[] =
+    kind === "image" && image && image.ok ? [{ url: image.sourceUrl, kind: image.source, width: image.width, height: image.height, sizeBytes: image.sizeBytes, error: null }] : kind === "image" && image && !image.ok ? [{ url: "", kind: "cover", width: null, height: null, sizeBytes: null, error: image.error }] : [];
+  return { kind, layout: kind === "images" ? "carousel" : kind === "none" ? null : "single", items: kind === "images" || kind === "video" ? items : single, available: post.availableImages, video };
+}
+
+interface InstagramMediaResult {
+  checks: ChannelCheck[];
+  preflight: PreflightMedia | undefined;
+  items: DistributionMediaItemPreview[];
+}
+
+/** Karusel elementlari: aniq `items` (postdagi rasmlar yoki saytning OG rasmi) yoki avtomatik (postdagi birinchi rasmlar). */
+function carouselSources(post: LoadedPost, o: DistributionOptions): { sources: CarouselSourceItem[]; error: string | null } {
+  const og = ogImageSourceUrl(post.slug);
+  const explicit = o.media.items;
+  if (!explicit) return { sources: post.availableImages.slice(0, INSTAGRAM_CAROUSEL_AUTO_MAX).map((i) => ({ url: i.url, kind: i.kind })), error: null };
+  const error = validateImageSubset(explicit.map((i) => i.url).filter((u) => u !== og), post.availableImages);
+  const byUrl = new Map(post.availableImages.map((i) => [i.url, i.kind] as const));
+  return { sources: explicit.map((i) => ({ url: i.url, kind: i.url === og ? ("og" as const) : (byUrl.get(i.url) ?? "content") })), error };
+}
+
+/** Instagram karusel/Reel manbalarini tayyorlaydi (JPEG, URL) va tekshiruvlarini qaytaradi. Yuborish bu yerda emas (2-bosqich). */
+async function prepareInstagramMedia(postId: string, post: LoadedPost, o: DistributionOptions, ctx: { forSend: boolean; cache: PlanCache | undefined }): Promise<InstagramMediaResult> {
+  const checks: ChannelCheck[] = [];
+  const urlFor = async (image: SocialImageOk, placeholder: string): Promise<string> => {
+    if (ctx.forSend) return ensurePublicImageUrl(postId, image);
+    return (await cachedPublicImageUrl(postId, image.fingerprint)) ?? `${await publicMediaBase()}/distribution/${postId}-${placeholder}.jpg`;
+  };
+  if (o.media.kind === "images") {
+    const { sources, error } = carouselSources(post, o);
+    if (error) {
+      checks.push(check({ id: "dist.media", group: "media", status: "error", title: "Karusel rasmlari", message: error }));
+      return { checks, preflight: undefined, items: [] };
+    }
+    if (sources.length < INSTAGRAM_CAROUSEL_MIN) {
+      const n = post.availableImages.length;
+      checks.push(check({ id: "dist.media", group: "media", status: "error", title: "Karusel rasmlari", message: `Karusel uchun kamida ${INSTAGRAM_CAROUSEL_MIN} ta rasm kerak (postda ${n} ta: muqova va matn ichidagi rasmlar)` }));
+      return { checks, preflight: undefined, items: sources.map((s) => ({ url: s.url, kind: s.kind, width: null, height: null, sizeBytes: null, error: null })) };
+    }
+    const key = JSON.stringify(sources);
+    let pending: Promise<PreparedMediaImage[]> | undefined;
+    if (ctx.cache) {
+      const map = (ctx.cache.carousel ??= new Map());
+      pending = map.get(key);
+      if (!pending) map.set(key, (pending = prepareCarouselImages(sources)));
+    } else pending = prepareCarouselImages(sources);
+    const prepared = await pending;
+    const alts = new Map(post.availableImages.map((i) => [i.url, i.alt] as const));
+    const items: DistributionMediaItemPreview[] = [];
+    const ready: PreflightCarouselItem[] = [];
+    for (let i = 0; i < sources.length; i++) {
+      const src = sources[i]!;
+      const res = prepared[i]!;
+      if (!res.ok) {
+        items.push({ url: src.url, kind: src.kind, width: null, height: null, sizeBytes: null, error: res.error });
+        checks.push(check({ id: "dist.media.item", group: "media", status: "error", title: `Karusel ${i + 1}-rasm`, message: `Rasm tayyorlab bo'lmadi: ${res.error}` }));
+        continue;
+      }
+      items.push({ url: src.url, kind: src.kind, width: res.width, height: res.height, sizeBytes: res.sizeBytes, error: null });
+      const alt = alts.get(src.url);
+      ready.push({ imageUrl: await urlFor(res, String(i)), mime: res.mime, width: res.width, height: res.height, sizeBytes: res.sizeBytes, ...(alt ? { alt } : {}) });
+    }
+    return { checks, preflight: ready.length > 0 ? { kind: "carousel", items: ready } : undefined, items };
+  }
+  // Reel
+  const video = post.mainVideo;
+  if (!video) {
+    checks.push(check({ id: "dist.media", group: "media", status: "error", title: "Reels videosi", message: "Reels uchun postda asosiy video kerak (post muqovasi o'rniga biriktirilgan video)" }));
+    return { checks, preflight: undefined, items: [] };
+  }
+  let cover: PreflightCarouselItem | undefined;
+  if (video.posterUrl) {
+    const posterUrl = video.posterUrl;
+    let pending: Promise<PreparedMediaImage> | undefined;
+    if (ctx.cache) {
+      const map = (ctx.cache.reelCover ??= new Map());
+      pending = map.get(posterUrl);
+      if (!pending) map.set(posterUrl, (pending = prepareReelCover(posterUrl)));
+    } else pending = prepareReelCover(posterUrl);
+    const res = await pending;
+    if (res.ok) cover = { imageUrl: await urlFor(res, "cover"), mime: res.mime, width: res.width, height: res.height, sizeBytes: res.sizeBytes };
+    else checks.push(check({ id: "dist.media.cover", group: "media", status: "warn", title: "Reels muqovasi", message: `Muqova tayyorlab bo'lmadi (${res.error}) — Instagram birinchi kadrni oladi` }));
+  }
+  const stored = video.key ? await headStored(video.key).catch(() => null) : null;
+  const sizeBytes = stored?.size ?? null;
+  return {
+    checks,
+    preflight: { kind: "reel", videoUrl: video.url, seconds: video.seconds, width: video.width, height: video.height, sizeBytes, mime: video.mime, ...(cover ? { cover } : {}), shareToFeed: true },
+    items: [{ url: video.url, kind: "video", width: video.width, height: video.height, sizeBytes, error: null }],
+  };
 }
 
 export async function buildPreview(postId: string, providerId: ProviderId, opts: { overrides?: PlanOverrides; live?: boolean } = {}): Promise<DistributionPreviewResponse | null> {
@@ -304,6 +451,7 @@ export async function buildPreview(postId: string, providerId: ProviderId, opts:
   const channel = await channelFor(providerId);
   const sent = await getLatestSent(postId, providerId);
   const img = plan.image;
+  const singleImage = caps.image && plan.imageChoice !== "none" && !plan.multiMedia;
   return {
     provider: providerId,
     postId,
@@ -316,15 +464,16 @@ export async function buildPreview(postId: string, providerId: ProviderId, opts:
     limit: caps.textMax,
     unit: caps.textUnit,
     image: {
-      source: !caps.image || plan.imageChoice === "none" ? "none" : img && img.ok ? img.source : src.source,
+      source: !singleImage ? "none" : img && img.ok ? img.source : src.source,
       width: img && img.ok ? img.width : null,
       height: img && img.ok ? img.height : null,
       sizeBytes: img && img.ok ? img.sizeBytes : null,
-      previewUrl: caps.image && plan.imageChoice !== "none" ? (img && img.ok ? img.sourceUrl : src.url) : null,
+      previewUrl: singleImage ? (img && img.ok ? img.sourceUrl : src.url) : null,
       error: img && !img.ok ? img.error : null,
     },
     imageChoice: plan.imageChoice,
     linkMode: plan.linkMode,
+    media: plan.media,
     options: plan.options,
     presetKey: plan.presetKey,
     variantSource: plan.variantSource,

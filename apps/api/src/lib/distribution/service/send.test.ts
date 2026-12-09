@@ -490,20 +490,29 @@ describe("image preparation and caching", () => {
     expect(x!.checks.some((c) => c.id === "dist.image" && c.status === "warn")).toBe(true);
     svc.images.setSocialImageLoader((url) => svc.sup.fakePreparedImage(url));
   });
-  it("is cached per post: same image -> one stored file; a changed image replaces the old cache row", async () => {
+  it("is cached per post: same image -> one stored file; a different image is stored next to it (no stale wipe), last_used_at refreshed", async () => {
     const post = await svc.fx.insertPost();
     const image = await svc.images.prepareSocialImage(post, "cover");
     if (!image || !image.ok) throw new Error("image");
     const u1 = await svc.images.ensurePublicImageUrl(post.id, image);
+    const [first] = await db.select().from(s.distributionImages);
+    await db.update(s.distributionImages).set({ lastUsedAt: new Date("2026-01-01T00:00:00Z") });
     const u2 = await svc.images.ensurePublicImageUrl(post.id, image);
     expect(u1).toBe(u2);
-    expect(await db.select().from(s.distributionImages)).toHaveLength(1);
+    const rows1 = await db.select().from(s.distributionImages);
+    expect(rows1).toHaveLength(1);
+    expect(rows1[0]!.id).toBe(first!.id);
+    expect(rows1[0]!.lastUsedAt.getTime()).toBeGreaterThan(Date.parse("2026-06-01T00:00:00Z"));
     svc.images.setSocialImageLoader((url) => svc.sup.fakePreparedImage(url, 800, 800));
     const image2 = await svc.images.prepareSocialImage(post, "cover");
     if (!image2 || !image2.ok) throw new Error("image2");
     const u3 = await svc.images.ensurePublicImageUrl(post.id, image2);
     expect(u3).not.toBe(u1);
-    expect(await db.select().from(s.distributionImages)).toHaveLength(1);
+    // Ikkala rasm ham saqlanadi (karusel o'rtasida oldingisi o'chib ketmasligi uchun); eskisi hamon ochiladi.
+    const rows2 = await db.select().from(s.distributionImages);
+    expect(rows2.map((r) => r.url).sort()).toEqual([u1, u3].sort());
+    expect(await svc.images.cachedPublicImageUrl(post.id, image.fingerprint)).toBe(u1);
+    expect(await svc.images.cachedPublicImageUrl(post.id, image2.fingerprint)).toBe(u3);
     svc.images.setSocialImageLoader((url) => svc.sup.fakePreparedImage(url));
   });
   it("crops to the allowed aspect ratio and caps the long side", async () => {

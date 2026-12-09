@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { createGithubProvider, renderReadmeItem, type GithubPublishInput } from "./providers/github.js";
-import { createInstagramProvider } from "./providers/instagram.js";
+import { contentKeyOf, createInstagramProvider } from "./providers/instagram.js";
 import { createLinkedInProvider, escapeCommentary, LINKEDIN_UPLOAD_PATH_PREFIX } from "./providers/linkedin.js";
 import { createThreadsProvider } from "./providers/threads.js";
 import { createXProvider } from "./providers/x.js";
 import { assertPublicHttpsUrl, parsePublicHttpsUrl } from "./checks.js";
 import { bodyJson, empty, formOf, json, makeDeps, mockFetch, POST_FIXTURE, SECRET } from "./test-utils.js";
 import type { ConnectedAccount, ImageInput, PublishInput } from "./types.js";
+
+const withKey = (i: PublishInput): PublishInput => ({ ...i, resume: { ...i.resume, contentKey: contentKeyOf(i) } });
 
 const acct = (provider: ConnectedAccount["provider"], externalId = "id1"): ConnectedAccount => ({
   provider, externalId, displayName: "O", username: "o", accessToken: SECRET, refreshToken: "RT-1234567890ab", accessTokenExpiresAt: null,
@@ -140,14 +142,14 @@ describe("step and partial on multi-step failures, and resume (item 5)", () => {
     const e = await p.publish({ deps: makeDeps(m.fetch), account: acct("instagram") }, { post: POST_FIXTURE, text: "c", imageUrl: IMG }).then(() => null, (x: unknown) => x as { step: string; partial: { containerId: string } });
     expect(e).toMatchObject({ step: "publish", partial: { containerId: "1002" } });
     const r = mockFetch([() => json({ status_code: "FINISHED" }), () => json({ id: "9001" }), () => json({})]);
-    const out = await p.publish({ deps: makeDeps(r.fetch), account: acct("instagram") }, { post: POST_FIXTURE, text: "c", resume: { containerId: "1002" } });
+    const out = await p.publish({ deps: makeDeps(r.fetch), account: acct("instagram") }, withKey({ post: POST_FIXTURE, text: "c", resume: { containerId: "1002" } }));
     expect(out.externalId).toBe("9001");
     expect(r.calls.some((c) => c.url.endsWith("/media"))).toBe(false);
     expect(formOf(r.calls[1]!)).toMatchObject({ creation_id: "1002" });
   });
   it("a container reported PUBLISHED on resume is outcome_unknown, never re-published", async () => {
     const r = mockFetch([() => json({ status_code: "PUBLISHED" })]);
-    await expect(createInstagramProvider().publish({ deps: makeDeps(r.fetch), account: acct("instagram") }, { post: POST_FIXTURE, text: "c", resume: { containerId: "1002" } })).rejects.toMatchObject({ kind: "outcome_unknown", step: "poll" });
+    await expect(createInstagramProvider().publish({ deps: makeDeps(r.fetch), account: acct("instagram") }, withKey({ post: POST_FIXTURE, text: "c", resume: { containerId: "1002" } }))).rejects.toMatchObject({ kind: "outcome_unknown", step: "poll" });
     expect(r.calls).toHaveLength(1);
   });
 });

@@ -29,10 +29,15 @@ export type DistributionErrorKind =
    */
   | "refresh_ambiguous"
   /** Platforma bu amalni API orqali qo'llamaydi (masalan Instagram'da postni o'chirish). */
-  | "not_supported";
+  | "not_supported"
+  /**
+   * Konteyner (Instagram Reels/karusel) hali tayyorlanmoqda (IN_PROGRESS): xato emas, post yaratilmagan. `partial` bilan keladi;
+   * chaqiruvchi keyinroq o'sha konteynerdan davom ettiradi (urinish hisoblanmaydi). `retryable` EMAS (darhol qayta urinilmaydi).
+   */
+  | "processing";
 
 /** Ko'p bosqichli publish'ning qaysi bosqichi xato bergan. */
-export type PublishStep = "init" | "upload" | "media" | "container" | "poll" | "publish" | "read" | "write";
+export type PublishStep = "init" | "upload" | "media" | "children" | "container" | "poll" | "publish" | "read" | "write";
 
 /**
  * Xatodan oldin allaqachon yaratilgan va qayta ishlatish mumkin bo'lgan narsalar (`PublishInput.resume` ga qaytarib berish mumkin).
@@ -41,6 +46,14 @@ export type PublishStep = "init" | "upload" | "media" | "container" | "poll" | "
 export interface PartialRefs {
   /** Threads/Instagram: yaratilgan konteyner id (`poll`/`publish` bosqichida xato bo'lsa). */
   containerId?: string;
+  /** Instagram karuseli: yaratilgan child konteyner id'lari (element tartibida; yo'qlari qayta yaratiladi). */
+  childIds?: string[];
+  /** Instagram: konteyner yaratilgan vaqt (ISO) — Meta konteynerni 24 soat saqlaydi; runner muddatni shundan hisoblaydi. */
+  containerCreatedAt?: string;
+  /** Instagram: birinchi child yaratilgan vaqt (ISO) — child'lar 24 soatda eskiradi (konteyner hali yo'q bo'lsa muddat shundan). */
+  childrenCreatedAt?: string;
+  /** Instagram: saqlangan konteyner/child'lar QAYSI kontent uchun yaratilgani (media turi + URL'lar + caption + variant barmoq izi). Mos kelmasa resume tashlanadi. */
+  contentKey?: string;
   /** X: yuklangan media id (tweet yaratilmay qolsa). */
   mediaId?: string;
   /** LinkedIn: yuklangan rasm URN (post yaratilmay qolsa). */

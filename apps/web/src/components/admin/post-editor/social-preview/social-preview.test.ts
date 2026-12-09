@@ -3,9 +3,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { MessageCircle, Repeat2 } from "lucide-react";
 import { ActionRow } from "./parts";
-import { splitXThread } from "@blog/shared";
+import { splitXThread, type DistributionMediaPreview } from "@blog/shared";
 import { SocialPreview, type SocialPreviewModel } from ".";
-import { instagramPreviewAspect } from "./instagram-preview-card";
+import { instagramMediaView, instagramPreviewAspect } from "./instagram-preview-card";
 
 const base: SocialPreviewModel = {
   provider: "linkedin",
@@ -125,5 +125,39 @@ describe("ActionRow keys", () => {
     const duplicate = spy.mock.calls.some((call) => String(call[0]).includes("same key"));
     spy.mockRestore();
     expect(duplicate).toBe(false);
+  });
+});
+
+describe("Instagram carousel and Reel preview", () => {
+  const item = (n: number, w: number | null = 1000, h: number | null = 1000, error: string | null = null) => ({ url: `https://x.uz/${n}.jpg`, kind: "content" as const, width: w, height: h, sizeBytes: 1, error });
+  const carousel: DistributionMediaPreview = { kind: "images", layout: "carousel", items: [item(1, 1080, 1350), item(2, 1080, 1350), item(3, 1080, 1350)], available: [], video: null };
+  const reel = (w: number, h: number): DistributionMediaPreview => ({ kind: "video", layout: "single", items: [{ url: "https://x.uz/poster.jpg", kind: "cover" as const, width: w, height: h, sizeBytes: 1, error: null }], available: [], video: { url: "v", posterUrl: null, width: w, height: h, seconds: 42, sizeBytes: null } });
+
+  it("model: carousel uses the first item's real clamped aspect and counts items", () => {
+    expect(instagramMediaView(carousel)).toMatchObject({ mode: "carousel", firstUrl: "https://x.uz/1.jpg", aspect: 4 / 5, count: 3 });
+    expect(instagramMediaView({ ...carousel, items: [item(1, 3000, 1000), item(2, 3000, 1000)] })).toMatchObject({ aspect: 1.91 });
+    expect(instagramMediaView({ ...carousel, items: [item(1, null, null), item(2)] })).toMatchObject({ aspect: null });
+  });
+
+  it("model: reel takes the poster and flags a landscape video as letterboxed; empty or none falls back to single", () => {
+    expect(instagramMediaView(reel(1920, 1080))).toMatchObject({ mode: "reel", posterUrl: "https://x.uz/poster.jpg", letterboxed: true, seconds: 42 });
+    expect(instagramMediaView(reel(1080, 1920))).toMatchObject({ letterboxed: false });
+    expect(instagramMediaView(null)).toEqual({ mode: "single" });
+    expect(instagramMediaView({ ...carousel, kind: "image", layout: "single" })).toEqual({ mode: "single" });
+    expect(instagramMediaView({ ...carousel, items: [item(1, null, null, "yuklanmadi")] })).toEqual({ mode: "single" });
+  });
+
+  it("card renders carousel dots and count, and a 9:16 Reel frame with the poster", () => {
+    const c = render({ provider: "instagram", limit: 2200, imageUrl: null, media: carousel });
+    expect(c).toContain("social-ig-carousel");
+    expect(c).toContain("1/3");
+    expect(c).not.toContain("social-ig-no-image");
+    expect(c).toContain("aspect-ratio:0.8");
+    const r = render({ provider: "instagram", limit: 2200, imageUrl: null, media: reel(1920, 1080) });
+    expect(r).toContain("social-ig-reel");
+    expect(r).toContain("poster.jpg");
+    expect(r).toContain("9 / 16");
+    expect(r).toContain("data-letterboxed");
+    expect(r).toContain("Reel · 0:42");
   });
 });

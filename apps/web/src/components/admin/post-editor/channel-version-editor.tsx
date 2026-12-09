@@ -19,6 +19,7 @@ import { Label } from "@/components/ui/label";
 import { AdminApiError, adminApi } from "@/lib/admin-client";
 import { cn } from "cn";
 import { MODE_OPTIONS } from "./channel-preview";
+import { ImageOrderPicker } from "./image-order-picker";
 import type { FlushOutcome } from "@/lib/distribution-telegram";
 
 const AUTOSAVE_DELAY_MS = 800;
@@ -27,20 +28,6 @@ type SaveState = "idle" | "dirty" | "saving" | "saved" | "error";
 function limitFor(mode: ChannelMode): number {
   return mode === "media" ? CHANNEL_CAPTION_HARD_LIMIT : CHANNEL_TEXT_HARD_LIMIT;
 }
-
-function fileName(url: string): string {
-  try {
-    return decodeURIComponent(new URL(url).pathname.split("/").pop() || url);
-  } catch {
-    return url.split("/").pop() || url;
-  }
-}
-
-/* eslint-disable @next/next/no-img-element -- admin ichidagi kichik rasm ko'rinishlari */
-function Thumb({ url }: { url: string }) {
-  return <img src={url} alt="" className="size-10 shrink-0 rounded object-cover" />;
-}
-/* eslint-enable @next/next/no-img-element */
 
 interface Props {
   postId: string;
@@ -201,16 +188,6 @@ export function ChannelVersionEditor({ postId, version, postImages, onSaved, reg
     markDirty();
   }
 
-  function move(idx: number, delta: -1 | 1) {
-    const target = idx + delta;
-    if (target < 0 || target >= imageUrls.length) return;
-    const next = [...imageUrls];
-    [next[idx], next[target]] = [next[target]!, next[idx]!];
-    changeImages(next);
-  }
-
-  const max = TELEGRAM_LIMITS.mediaGroupMaxItems;
-  const unselected = postImages.filter((i) => !imageUrls.includes(i.url));
   const statusText =
     saveState === "saving"
       ? "Saqlanmoqda…"
@@ -282,61 +259,7 @@ export function ChannelVersionEditor({ postId, version, postImages, onSaved, reg
         </div>
       </div>
 
-      {mode === "media" ? (
-        <div className="flex flex-col gap-2">
-          <div className="flex items-center justify-between">
-            <Label>Rasmlar</Label>
-            <span className={cn("text-xs", imageUrls.length > max ? "text-destructive" : "text-muted-foreground")}>
-              {imageUrls.length} / {max}
-            </span>
-          </div>
-          {imageUrls.length === 0 ? <p className="text-xs text-destructive">Rasmli rejim uchun kamida bitta rasm tanlang</p> : null}
-          <ul className="flex flex-col gap-1">
-            {imageUrls.map((url, idx) => (
-              <li key={url} className="flex items-center gap-2 rounded-md border border-border p-1.5">
-                <label className="flex items-center justify-center max-sm:min-h-11 max-sm:min-w-11">
-                  <input
-                    type="checkbox"
-                    checked
-                    onChange={() => changeImages(imageUrls.filter((u) => u !== url))}
-                    aria-label={`${fileName(url)} ni olib tashlash`}
-                  />
-                </label>
-                <Thumb url={url} />
-                <span className="min-w-0 flex-1 truncate text-xs">
-                  {idx + 1}. {fileName(url)}
-                  {postImages.find((i) => i.url === url)?.kind === "cover" ? " (kover)" : ""}
-                </span>
-                <Button type="button" size="sm" variant="ghost" className="h-7 px-2 max-sm:h-11 max-sm:min-w-11" disabled={idx === 0} onClick={() => move(idx, -1)} aria-label="Yuqoriga">
-                  ↑
-                </Button>
-                <Button type="button" size="sm" variant="ghost" className="h-7 px-2 max-sm:h-11 max-sm:min-w-11" disabled={idx === imageUrls.length - 1} onClick={() => move(idx, 1)} aria-label="Pastga">
-                  ↓
-                </Button>
-              </li>
-            ))}
-          </ul>
-          {unselected.length > 0 ? (
-            <div className="flex flex-wrap gap-2">
-              {unselected.map((img) => (
-                <label
-                  key={img.url}
-                  className={cn("flex cursor-pointer items-center gap-1.5 rounded-md border border-dashed border-border p-1", imageUrls.length >= max && "cursor-not-allowed opacity-50")}
-                >
-                  <input
-                    type="checkbox"
-                    checked={false}
-                    disabled={imageUrls.length >= max}
-                    onChange={() => changeImages([...imageUrls, img.url])}
-                    aria-label={`${fileName(img.url)} ni qo'shish`}
-                  />
-                  <Thumb url={img.url} />
-                </label>
-              ))}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+      {mode === "media" ? <ImageOrderPicker available={postImages} selected={imageUrls} max={TELEGRAM_LIMITS.mediaGroupMaxItems} onChange={changeImages} /> : null}
     </div>
   );
 }

@@ -212,13 +212,28 @@ describe("choice validation", () => {
 });
 
 describe("options validation (phase 1 media gate, provider rules)", () => {
-  it("rejects media kinds/sources that are not supported yet with a clear message", async () => {
+  it("rejects media kinds/sources that are not supported yet with a clear message (images/video: Instagram only)", async () => {
     const p = await post();
-    for (const options of [{ media: { kind: "images" as const } }, { media: { kind: "video" as const } }, { media: { source: "content" as const } }, { media: { layout: "carousel" as const } }, { media: { items: [{ url: "https://x.test/a.jpg", kind: "content" as const }] } }]) {
+    const carousel = { kind: "images" as const, source: "auto" as const, layout: "carousel" as const };
+    // Boshqa provayderlar: 1-faza rad etishi saqlanadi.
+    for (const provider of ["linkedin", "x", "threads"] as const) {
+      for (const options of [{ media: carousel }, { media: { kind: "video" as const } }]) {
+        const r = await actions.saveDraft(A(), p.id, provider, { options });
+        expect(!r.ok && r.error.message, `${provider} ${JSON.stringify(options)}`).toMatch(/hali qo'llanmaydi/);
+      }
+    }
+    // Instagram: bitta rasm rejimida source/items hamon rad etiladi.
+    for (const options of [{ media: { source: "content" as const } }, { media: { items: [{ url: "https://x.test/a.jpg", kind: "content" as const }] } }]) {
       const r = await actions.saveDraft(A(), p.id, "instagram", { options });
       expect(!r.ok && r.error.message, JSON.stringify(options)).toMatch(/hali qo'llanmaydi/);
     }
-    expect((await prepare.buildPreview(p.id, "instagram", { overrides: { options: { media: { kind: "video" } } } }))!.checks.some((c) => c.id === "dist.options" && c.status === "error")).toBe(true);
+    // Instagram: layout'siz images va bitta rasm + carousel layout izchil emas.
+    expect((await actions.saveDraft(A(), p.id, "instagram", { options: { media: { kind: "images" } } })).ok).toBe(false);
+    expect((await actions.saveDraft(A(), p.id, "instagram", { options: { media: { layout: "carousel" } } })).ok).toBe(false);
+    expect((await prepare.buildPreview(p.id, "linkedin", { overrides: { options: { media: { kind: "video" } } } }))!.checks.some((c) => c.id === "dist.options" && c.status === "error")).toBe(true);
+    // Instagram: karusel va Reel qabul qilinadi.
+    expect((await actions.saveDraft(A(), p.id, "instagram", { options: { media: carousel } })).ok).toBe(true);
+    expect((await actions.saveDraft(A(), p.id, "instagram", { options: { media: { kind: "video" } } })).ok).toBe(true);
     expect((await actions.saveDraft(A(), p.id, "instagram", { options: { media: { kind: "image", source: "og" } } })).ok).toBe(true);
     expect((await actions.saveDraft(A(), p.id, "instagram", { options: { media: { kind: "none" } } })).ok).toBe(true);
   });

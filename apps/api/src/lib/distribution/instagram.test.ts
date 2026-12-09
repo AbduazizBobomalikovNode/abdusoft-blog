@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { createInstagramProvider, INSTAGRAM_CAPTION_MAX } from "./providers/instagram.js";
+import { contentKeyOf, createInstagramProvider, INSTAGRAM_CAPTION_MAX } from "./providers/instagram.js";
 import { formOf, json, makeDeps, mockFetch, POST_FIXTURE, SECRET } from "./test-utils.js";
-import type { ConnectedAccount } from "./types.js";
+import type { ConnectedAccount, PublishInput } from "./types.js";
+const withKey = (i: PublishInput): PublishInput => ({ ...i, resume: { ...i.resume, contentKey: contentKeyOf(i) } });
+
 
 const p = createInstagramProvider();
 const creds = { clientId: "metaapp", clientSecret: "metasecret", redirectUri: "https://api.example/cb", configId: "CFG123" };
@@ -125,7 +127,7 @@ describe("Instagram id validation (ids go into URL paths)", () => {
   });
   it("a malformed resume container id is refused without any request", async () => {
     const m = mockFetch(() => json({}));
-    await expect(p.publish({ deps: makeDeps(m.fetch), account }, { post: POST_FIXTURE, text: "c", resume: { containerId: "../evil" } })).rejects.toMatchObject({ kind: "validation_rejected" });
+    await expect(p.publish({ deps: makeDeps(m.fetch), account }, withKey({ post: POST_FIXTURE, text: "c", resume: { containerId: "../evil" } }))).rejects.toMatchObject({ kind: "validation_rejected" });
     expect(m.calls).toHaveLength(0);
   });
   it("a malformed post id after media_publish is outcome_unknown (the post may exist): never retried, never used in a path", async () => {
@@ -224,5 +226,172 @@ describe("Instagram preflight", () => {
     expect(p.renderDefaultText({ ...POST_FIXTURE, tags: [...POST_FIXTURE.tags] }, { includeUrl: true })).toContain(POST_FIXTURE.url);
     const many = Array.from({ length: 50 }, (_, i) => `tag${i}a`);
     expect((p.renderDefaultText({ ...POST_FIXTURE, tags: many }, { maxHashtags: 99 }).match(/#/g) ?? []).length).toBeLessThanOrEqual(30);
+  });
+});
+
+describe("Instagram carousel / Reel publish", () => {
+  const pr = createInstagramProvider({ reelPollScheduleMs: [5000, 30000, 60000] });
+  const U = (n: number) => `https://cdn.abdusoft.uz/c${n}.jpg`;
+  const items3 = [1, 2, 3].map((n) => ({ imageUrl: U(n), ...(n === 2 ? { alt: "ikkinchi" } : {}) }));
+  const forms = (m: { calls: Parameters<typeof formOf>[0][] }) => m.calls.filter((c) => c.method === "POST" && c.url.endsWith("/IG1/media")).map(formOf);
+
+  /** Yo'l bo'yicha javoblar: `IG1/media` har safar yangi id (children, keyin ota); holat so'rovlari `statuses` bo'yicha. */
+  function router(opts: { statuses?: string[]; failCreateAt?: number; detail?: string } = {}) {
+    let n = 0;
+    let s = 0;
+    return mockFetch((c) => {
+      if (c.url.endsWith("/IG1/media")) {
+        n += 1;
+        return opts.failCreateAt === n ? json({ error: { message: "temporary", code: 2 } }, { status: 500 }) : json({ id: String(2000 + n) });
+      }
+      if (c.url.endsWith("/IG1/media_publish")) return json({ id: "9009" });
+      if (c.url.includes("fields=status_code")) {
+        const code = opts.statuses ? opts.statuses[Math.min(s++, opts.statuses.length - 1)]! : "FINISHED";
+        return json({ status_code: code, ...(opts.detail ? { status: opts.detail } : {}) });
+      }
+      return json({ permalink: "https://www.instagram.com/p/CAR/" });
+    });
+  }
+
+  it("carousel of 3: children (image_url, is_carousel_item, alt_text) -> parent CAROUSEL -> poll -> publish; progress in order, 'publish' BEFORE media_publish", async () => {
+    const m = router();
+    const events: Array<[string, unknown]> = [];
+    const onProgress = async (step: string, partial: unknown) => {
+      events.push([step, structuredClone(partial)]);
+      // 'publish' chaqirilganda media_publish hali yuborilmagan bo'lishi kerak
+      if (step === "publish") expect(m.calls.some((c) => c.url.endsWith("/media_publish"))).toBe(false);
+    };
+    const r = await pr.publish({ deps: makeDeps(m.fetch), account }, { post: POST_FIXTURE, text: "cap", media: { kind: "carousel", items: items3 }, onProgress: onProgress as never });
+    expect(r).toEqual({ externalId: "9009", url: "https://www.instagram.com/p/CAR/" });
+    const f = forms(m);
+    expect(f[0]).toEqual({ image_url: U(1), is_carousel_item: "true", access_token: SECRET });
+    expect(f[1]).toEqual({ image_url: U(2), is_carousel_item: "true", alt_text: "ikkinchi", access_token: SECRET });
+    expect(f[3]).toEqual({ media_type: "CAROUSEL", children: "2001,2002,2003", caption: "cap", access_token: SECRET });
+    expect(events.map((e) => e[0])).toEqual(["children", "children", "children", "container", "poll", "publish"]);
+    expect(events[2]![1]).toMatchObject({ childIds: ["2001", "2002", "2003"] });
+    expect(events[3]![1]).toMatchObject({ childIds: ["2001", "2002", "2003"], containerId: "2004", containerCreatedAt: "2026-11-25T10:00:00.000Z" });
+    expect(formOf(m.calls.find((c) => c.url.endsWith("/media_publish"))!)).toEqual({ creation_id: "2004", access_token: SECRET });
+  });
+
+  it("a failing child carries the already created childIds; resume creates only the missing ones", async () => {
+    const m = router({ failCreateAt: 3 });
+    const err = await pr.publish({ deps: makeDeps(m.fetch), account }, { post: POST_FIXTURE, text: "c", media: { kind: "carousel", items: items3 } }).then(() => null, (e: unknown) => e as { kind: string; step: string; partial: unknown });
+    expect(err).toMatchObject({ kind: "transient", step: "children", partial: { childIds: ["2001", "2002"] } });
+    const m2 = router();
+    await pr.publish({ deps: makeDeps(m2.fetch), account }, withKey({ post: POST_FIXTURE, text: "c", media: { kind: "carousel", items: items3 }, resume: { childIds: ["1001", "1002"] } }));
+    const f = forms(m2);
+    expect(f).toHaveLength(2);
+    expect(f[0]).toMatchObject({ image_url: U(3) });
+    expect(f[1]).toMatchObject({ media_type: "CAROUSEL", children: "1001,1002,2001" });
+  });
+
+  it("resume with containerId skips every create and goes straight to the poll", async () => {
+    const m = router();
+    await pr.publish({ deps: makeDeps(m.fetch), account }, withKey({ post: POST_FIXTURE, text: "c", media: { kind: "carousel", items: items3 }, resume: { containerId: "3001", childIds: ["1", "2", "3"] } }));
+    expect(forms(m)).toHaveLength(0);
+    expect(m.calls[0]!.url).toContain("/3001?fields=status_code");
+  });
+
+  it("carousel parent still IN_PROGRESS -> retryable-free `processing` carrying the partial (no media_publish)", async () => {
+    const m = router({ statuses: ["IN_PROGRESS"] });
+    await expect(pr.publish({ deps: makeDeps(m.fetch), account }, { post: POST_FIXTURE, text: "c", media: { kind: "carousel", items: items3 } })).rejects.toMatchObject({ kind: "processing", step: "poll", partial: { containerId: "2004", childIds: ["2001", "2002", "2003"] } });
+    expect(m.calls.some((c) => c.url.endsWith("/media_publish"))).toBe(false);
+  });
+
+  it("carousel size and URLs are validated before any request", async () => {
+    const m = router();
+    await expect(pr.publish({ deps: makeDeps(m.fetch), account }, { post: POST_FIXTURE, text: "c", media: { kind: "carousel", items: items3.slice(0, 1) } })).rejects.toMatchObject({ kind: "validation_rejected" });
+    await expect(pr.publish({ deps: makeDeps(m.fetch), account }, { post: POST_FIXTURE, text: "c", media: { kind: "carousel", items: [{ imageUrl: "http://x.test/a.jpg" }, { imageUrl: U(2) }] } })).rejects.toMatchObject({ kind: "validation_rejected" });
+    expect(m.calls).toHaveLength(0);
+  });
+
+  const reel = { kind: "reel" as const, videoUrl: "https://cdn.abdusoft.uz/main.mp4", coverUrl: "https://cdn.abdusoft.uz/cover.jpg", shareToFeed: true as const };
+
+  it("Reel: REELS container (video_url, caption, share_to_feed, cover_url); IN_PROGRESS then FINISHED within the short poll", async () => {
+    const m = router({ statuses: ["IN_PROGRESS", "IN_PROGRESS", "FINISHED"] });
+    const deps = makeDeps(m.fetch);
+    const events: Array<[string, unknown]> = [];
+    const r = await pr.publish({ deps, account }, { post: POST_FIXTURE, text: "reel cap", media: reel, onProgress: (async (st: string, pa: unknown) => void events.push([st, pa])) as never });
+    expect(r.externalId).toBe("9009");
+    expect(forms(m)[0]).toEqual({ media_type: "REELS", video_url: reel.videoUrl, caption: "reel cap", share_to_feed: "true", cover_url: reel.coverUrl, access_token: SECRET });
+    expect(events[0]).toEqual(["container", { containerId: "2001", containerCreatedAt: "2026-11-25T10:00:00.000Z", contentKey: expect.any(String) }]);
+    expect(events.at(-1)![0]).toBe("publish");
+    expect(deps.slept).toEqual([5000, 30000]);
+  });
+
+  it("Reel without a cover omits cover_url", async () => {
+    const m = router();
+    await pr.publish({ deps: makeDeps(m.fetch), account }, { post: POST_FIXTURE, text: "c", media: { kind: "reel", videoUrl: reel.videoUrl, shareToFeed: true } });
+    expect(forms(m)[0]).not.toHaveProperty("cover_url");
+  });
+
+  it("Reel still IN_PROGRESS after [5s,30s,60s] -> `processing` (not retryable, carries container + creation time)", async () => {
+    const m = router({ statuses: ["IN_PROGRESS"] });
+    const deps = makeDeps(m.fetch);
+    const err = await pr.publish({ deps, account }, { post: POST_FIXTURE, text: "c", media: reel }).then(() => null, (e: unknown) => e as { kind: string; retryable: boolean; partial: unknown });
+    expect(err).toMatchObject({ kind: "processing", retryable: false, partial: { containerId: "2001", containerCreatedAt: "2026-11-25T10:00:00.000Z" } });
+    expect(deps.slept).toEqual([5000, 30000, 60000]);
+    expect(m.calls.some((c) => c.url.endsWith("/media_publish"))).toBe(false);
+  });
+
+  it("Reel ERROR -> validation_rejected with Meta's message and no container left to reuse; EXPIRED -> empty partial", async () => {
+    const e1 = await pr.publish({ deps: makeDeps(router({ statuses: ["ERROR"], detail: "Video codec unsupported" }).fetch), account }, { post: POST_FIXTURE, text: "c", media: reel }).then(() => null, (e: unknown) => e as { kind: string; message: string; partial: unknown });
+    expect(e1).toMatchObject({ kind: "validation_rejected", partial: {} });
+    expect(e1!.message).toContain("Video codec unsupported");
+    const e2 = await pr.publish({ deps: makeDeps(router({ statuses: ["EXPIRED"] }).fetch), account }, withKey({ post: POST_FIXTURE, text: "c", media: reel, resume: { containerId: "4001", containerCreatedAt: "2026-11-24T00:00:00.000Z" } })).then(() => null, (e: unknown) => e as { kind: string; partial: unknown });
+    expect(e2).toMatchObject({ kind: "validation_rejected", partial: {} });
+  });
+
+  it("a PUBLISHED container that we did not publish -> outcome_unknown (never retried)", async () => {
+    await expect(pr.publish({ deps: makeDeps(router({ statuses: ["PUBLISHED"] }).fetch), account }, withKey({ post: POST_FIXTURE, text: "c", media: reel, resume: { containerId: "4001" } }))).rejects.toMatchObject({ kind: "outcome_unknown" });
+  });
+
+  it("a malformed resume childIds entry is refused without a request", async () => {
+    const m = router();
+    await expect(pr.publish({ deps: makeDeps(m.fetch), account }, withKey({ post: POST_FIXTURE, text: "c", media: { kind: "carousel", items: items3 }, resume: { childIds: ["../evil"] } }))).rejects.toMatchObject({ kind: "validation_rejected" });
+    expect(m.calls).toHaveLength(0);
+  });
+});
+
+describe("Instagram media preflight", () => {
+  const jpg = (over: Partial<{ imageUrl: string; mime: string; width: number; height: number; sizeBytes: number }> = {}) => ({ imageUrl: "https://cdn.abdusoft.uz/a.jpg", mime: "image/jpeg", width: 1080, height: 1080, sizeBytes: 200_000, ...over });
+  const reelBase = { kind: "reel" as const, videoUrl: "https://cdn.abdusoft.uz/m.mp4", seconds: 30, width: 1080, height: 1920, sizeBytes: 50_000_000, mime: "video/mp4", shareToFeed: true as const };
+  const run = (media: Parameters<typeof p.preflight>[0]["media"]) => p.preflight({ post: POST_FIXTURE, text: "caption", media });
+  const st = (cs: ReturnType<typeof run>, id: string) => cs.find((c) => c.id === id)?.status;
+
+  it("carousel: 2..20 items, JPEG, <= 8 MB, aspect 4:5..1.91; no single-image errors", () => {
+    const ok = run({ kind: "carousel", items: [jpg(), jpg()] });
+    expect(ok.filter((c) => c.status === "error")).toEqual([]);
+    expect(ok.some((c) => c.id === "media.required")).toBe(false);
+    expect(st(run({ kind: "carousel", items: [jpg()] }), "media.count")).toBe("error");
+    expect(st(run({ kind: "carousel", items: Array.from({ length: 21 }, () => jpg()) }), "media.count")).toBe("error");
+    expect(st(run({ kind: "carousel", items: Array.from({ length: 20 }, () => jpg()) }), "media.count")).toBe("ok");
+    expect(st(run({ kind: "carousel", items: [jpg(), jpg({ mime: "image/png" })] }), "media.item.format")).toBe("error");
+    expect(st(run({ kind: "carousel", items: [jpg(), jpg({ sizeBytes: 9 * 1024 * 1024 })] }), "media.item.size")).toBe("error");
+    expect(st(run({ kind: "carousel", items: [jpg(), jpg({ width: 3000, height: 1000 })] }), "media.item.aspect")).toBe("error");
+    expect(st(run({ kind: "carousel", items: [jpg(), jpg({ imageUrl: "http://x.test/a.jpg" })] }), "media.item.url")).toBe("error");
+  });
+
+  it("reel: 9:16 ok; 16:9 is only a warning; duration/size are errors; width > 1920 and unknown size warn; format must be mp4", () => {
+    const ok = run(reelBase);
+    expect(ok.filter((c) => c.status === "error")).toEqual([]);
+    expect(st(ok, "media.aspect")).toBe("ok");
+    const wide = run({ ...reelBase, width: 1920, height: 1080 });
+    expect(st(wide, "media.aspect")).toBe("warn");
+    expect(wide.filter((c) => c.status === "error")).toEqual([]);
+    expect(st(run({ ...reelBase, seconds: 2 }), "media.duration")).toBe("error");
+    expect(st(run({ ...reelBase, seconds: 901 }), "media.duration")).toBe("error");
+    expect(st(run({ ...reelBase, seconds: 900 }), "media.duration")).toBe("ok");
+    expect(st(run({ ...reelBase, sizeBytes: 301 * 1024 * 1024 }), "media.size")).toBe("error");
+    expect(st(run({ ...reelBase, sizeBytes: null }), "media.size")).toBe("warn");
+    expect(st(run({ ...reelBase, width: 2160, height: 3840 }), "media.width")).toBe("warn");
+    expect(st(run({ ...reelBase, mime: "video/quicktime" }), "media.format")).toBe("error");
+    expect(st(run({ ...reelBase, videoUrl: "http://cdn.test/m.mp4" }), "media.url")).toBe("error");
+    expect(st(run({ ...reelBase, cover: jpg({ mime: "image/png" }) }), "media.cover.format")).toBe("error");
+  });
+
+  it("hashtag cap of 5 is unchanged in media mode", () => {
+    const cs = p.preflight({ post: POST_FIXTURE, text: "a #a #b #c #d #e #f", media: reelBase });
+    expect(st(cs, "text.hashtags")).toBe("error");
   });
 });

@@ -6,6 +6,12 @@
 
 ### O'zbekcha
 
+**Tarqatish: Instagram karusel va Reels — 2-faza (shared + API + Claude)**
+- `options.media`: `images` (karusel, 2..20 rasm, birinchi element nisbatiga kesiladi) va `video` (postning asosiy videosidan Reel, `share_to_feed` doim yoqiq) — faqat Instagram; boshqa kanallarda «hali qo'llanmaydi». Instagram presetlari `carousel` va `reel` (foydalanib bo'lmasa sabab bilan ko'rinadi).
+- Yuborish: karusel child'lari `childIds` bilan davom etadi; Reel konteyneri hali tayyor bo'lmasa `processing` (urinish sanalmaydi, 60 s dan keyin qayta, 30 daqiqa muddat); to'xtab qolgan yuborish bosqichiga qarab `scheduled` yoki `needs_checking`. Preflight: karusel soni va har element, Reel davomiyligi/hajmi/mime, 9:16 emas bo'lsa ogohlantirish.
+- Tarqatish rasmlari karusel o'rtasida o'chmaydi (`last_used_at`), 48 soat ishlatilmaganlari tozalanadi. Additiv migratsiya `0026`.
+- Claude: `preview_distribution` Instagram uchun `media` qaytaradi (tanlangan elementlar, postdagi rasmlar URL bilan, video xulosasi); `options` tavsifi yangilandi. Yangi marshrut yo'q. Batafsil: `docs/distribution.md` 12-bo'lim.
+
 **Tarqatish: variantlar (presetlar), `options` va tanlov — 1-faza (shared + API + Claude)**
 - Har post+kanal uchun tayyor variantlar har safar hisoblanadi (saqlanmaydi, serverda AI yo'q): LinkedIn `short-card`/`medium-text`/`full-text`, X `short`/`no-link`/`thread`, Threads `short-link`/`medium-image`/`long`, Instagram `short`/`medium`/`full`. Matn sarlavha, excerpt, maqola sarlavhalari, birinchi xatboshilar va teglardan provayder o'lchovida chegaraga sig'diriladi (`packages/shared/src/social-variants.ts`). Telegram o'zgarmagan.
 - `options` modeli (`length`, `link.placement`, `hashtags.max`, `thread`, `media`): 1-fazada faqat `media.kind` none|image va `source` auto|cover|og qabul qilinadi, qolgani «hali qo'llanmaydi» xatosi bilan rad etiladi. Eski qatorlar (`options = NULL`) avvalgidek ishlaydi; `rendered_text` muzlatish o'zgarmagan.

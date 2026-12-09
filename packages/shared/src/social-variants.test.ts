@@ -8,7 +8,9 @@ import {
   DistributionOptionsSchema,
   effectiveLinkPlacement,
   findDistributionPreset,
+  INSTAGRAM_CAROUSEL_MAX,
   INSTAGRAM_HASHTAG_LIMIT,
+  mediaToImageChoice,
   mergeDistributionOptions,
   normalizeUzbekApostrophes,
   socialBlocksFromDoc,
@@ -146,6 +148,45 @@ describe("options schema and rules", () => {
     expect(DistributionOptionsPatchSchema.safeParse({ media: { kind: "video" } }).success).toBe(true);
     expect(DistributionOptionsPatchSchema.safeParse({ bogus: 1 }).success).toBe(false);
     expect(DistributionOptionsPatchSchema.safeParse({ hashtags: { max: 31 } }).success).toBe(false);
+  });
+  it("Instagram presets include carousel (images/carousel/auto) and reel (video/auto) with valid options", () => {
+    const keys = DISTRIBUTION_PRESETS.instagram.map((p) => p.key);
+    expect(keys).toEqual(["short", "medium", "full", "carousel", "reel"]);
+    expect(findDistributionPreset("instagram", "carousel")?.options.media).toEqual({ kind: "images", source: "auto", layout: "carousel" });
+    expect(findDistributionPreset("instagram", "reel")?.options.media).toEqual({ kind: "video", source: "auto" });
+    expect(DISTRIBUTION_PRESETS.linkedin.some((p) => p.options.media.kind === "images" || p.options.media.kind === "video")).toBe(false);
+    expect(mediaToImageChoice({ kind: "images", source: "cover", layout: "carousel" })).toBe("auto");
+    expect(mediaToImageChoice({ kind: "video", source: "og" })).toBe("auto");
+  });
+  it("media validation: carousel needs layout carousel and 2..20 distinct image items; video takes 0 or 1 video item", () => {
+    const base = defaultDistributionOptions("instagram");
+    const img = (n: number) => ({ url: `https://x.test/${n}.jpg`, kind: "content" as const });
+    const withMedia = (media: DistributionOptionsInput) => ({ ...base, media });
+    type DistributionOptionsInput = (typeof base)["media"];
+    const carousel = (items?: DistributionOptionsInput["items"]): DistributionOptionsInput => ({ kind: "images", source: "auto", layout: "carousel", ...(items ? { items } : {}) });
+    expect(validateDistributionOptions("instagram", withMedia(carousel()))).toBeNull();
+    expect(validateDistributionOptions("instagram", withMedia(carousel([img(1), img(2)])))).toBeNull();
+    expect(validateDistributionOptions("instagram", withMedia(carousel(Array.from({ length: INSTAGRAM_CAROUSEL_MAX }, (_, i) => img(i)))))).toBeNull();
+    expect(validateDistributionOptions("instagram", withMedia(carousel([img(1)])))).toMatch(/2/);
+    expect(validateDistributionOptions("instagram", withMedia(carousel(Array.from({ length: INSTAGRAM_CAROUSEL_MAX + 1 }, (_, i) => img(i)))))).toMatch(/20/);
+    expect(validateDistributionOptions("instagram", withMedia(carousel([img(1), img(1)])))).toMatch(/ikki marta/);
+    expect(validateDistributionOptions("instagram", withMedia(carousel([img(1), { url: "https://x.test/v.mp4", kind: "video" }])))).toMatch(/video/i);
+    expect(validateDistributionOptions("instagram", withMedia({ kind: "images", source: "auto" }))).toMatch(/carousel/);
+    expect(validateDistributionOptions("instagram", withMedia({ kind: "images", source: "auto", layout: "single" }))).toMatch(/carousel/);
+    expect(validateDistributionOptions("instagram", withMedia({ kind: "image", source: "auto", layout: "carousel" }))).toMatch(/images/);
+    expect(validateDistributionOptions("instagram", withMedia({ kind: "video", source: "auto" }))).toBeNull();
+    expect(validateDistributionOptions("instagram", withMedia({ kind: "video", source: "auto", items: [{ url: "https://x.test/v.mp4", kind: "video" }] }))).toBeNull();
+    expect(validateDistributionOptions("instagram", withMedia({ kind: "video", source: "auto", items: [{ url: "https://x.test/v.mp4", kind: "video" }, { url: "https://x.test/w.mp4", kind: "video" }] }))).toMatch(/1 ta/);
+    expect(validateDistributionOptions("instagram", withMedia({ kind: "video", source: "auto", items: [img(1)] }))).toMatch(/1 ta/);
+    expect(validateDistributionOptions("instagram", withMedia({ kind: "video", source: "auto", layout: "carousel" }))).toMatch(/single/);
+    expect(validateDistributionOptions("instagram", withMedia({ kind: "none", source: "auto", items: [{ url: "https://x.test/v.mp4", kind: "video" }] }))).toMatch(/video/);
+  });
+  it("merge: changing media.kind drops items/layout inherited from the old kind", () => {
+    const base = { ...defaultDistributionOptions("instagram"), media: { kind: "images" as const, source: "auto" as const, layout: "carousel" as const, items: [{ url: "https://x.test/1.jpg", kind: "content" as const }, { url: "https://x.test/2.jpg", kind: "content" as const }] } };
+    expect(mergeDistributionOptions(base, { media: { kind: "video" } }).media).toEqual({ kind: "video", source: "auto" });
+    expect(mergeDistributionOptions(base, { media: { kind: "image" } }).media).toEqual({ kind: "image", source: "auto" });
+    expect(mergeDistributionOptions(base, { media: { source: "cover" } }).media).toEqual({ ...base.media, source: "cover" });
+    expect(mergeDistributionOptions(defaultDistributionOptions("instagram"), { media: { kind: "images", layout: "carousel" } }).media).toEqual({ kind: "images", source: "auto", layout: "carousel" });
   });
   it("per-provider placements and the Instagram hashtag cap", () => {
     const li = defaultDistributionOptions("linkedin");

@@ -294,6 +294,30 @@ Ijtimoiy yuborish vositalari (`send_distribution`, `schedule_distribution`, `ret
 - Yuborish chegarasi: `MCP_WRITE_LIMIT_SOCIAL_SENDS_PER_DAY` (standart 5/kun).
 - Mavjud ulanishlar (`channels:send` bilan) ijtimoiy vositalardan foydalana olmaydi: qayta ulang va yangi ruxsatni belgilang.
 
+### 12. Instagram karusel va Reels (2-faza)
+
+Faqat Instagram. Boshqa kanallarda `media.kind` `images`/`video`, `source` `content`, `items` va `layout` «carousel» «hali qo'llanmaydi» xatosi bilan rad etiladi. Hammasi `DISTRIBUTION_ENABLED` orqasida; migratsiya `0026` (`distribution_images.last_used_at`) additiv.
+
+- **Sozlama (`options.media`):** `kind` `images` (karusel, `layout: carousel`) yoki `video` (Reel); presetlar `carousel` va `reel`. Foydalanib bo'lmaydigan preset ro'yxatda sabab bilan ko'rinadi (masalan, postda 2 tadan kam rasm yoki asosiy video yo'q), `canSend=false`.
+- **Karusel oqimi:** elementlar berilmasa postdan avtomatik olinadi (muqova, so'ng matn ichidagi rasmlar, hujjat tartibida, 10 tagacha); aniq berilsa `items: [{ url, kind: cover|content }]` — element URL bilan ko'rsatiladi va postdagi rasmlardan biri bo'lishi shart (begona URL rad etiladi). Soni 2..20. Hammasi BIRINCHI element nisbatiga kesiladi (4:5 .. 1.91:1 oralig'iga siqiladi) va JPEG sifatida yuboriladi. Provayder har element uchun child (`image_url`, `is_carousel_item=true`, `alt_text`), so'ng `media_type=CAROUSEL` ota konteyner yaratadi, tayyor bo'lgach `media_publish` qiladi.
+- **Reel oqimi:** postning asosiy videosi (`media_type=REELS`, `video_url`, `share_to_feed=true` — doim yoqiq, `cover_url` = video posteri JPEG). Qisqa so'rov (`5 s`, `30 s`, `60 s`); konteyner hali `IN_PROGRESS` bo'lsa yuborish `processing` bo'ladi.
+- **Davom ettirish va `processing`:** `processing` xato emas va urinish sanalmaydi: runner 60 soniyadan keyin qayta rejalaydi. Konteyner yaratilganidan (`containerCreatedAt`) 30 daqiqa o'tsa `failed`; qayta urinish o'sha konteynerdan davom etadi (Meta konteynerni 24 soat saqlaydi). `onProgress` har bosqichda `step` va `partial` (`childIds`, `containerId`) ni yozadi (`updatedAt`ga tegmaydi); `media_publish`dan OLDIN `publish` bosqichi yoziladi. Qayta urinishda `containerId` bo'lsa media qaytadan tayyorlanmaydi, `childIds`dagi elementlar qayta yaratilmaydi.
+- **To'xtab qolgan yuborish (`recoverInterruptedDistributions`):** bosqich `children`/`container`/`poll` bo'lsa `scheduled` (xavfsiz qayta urinish); `publish` yoki noma'lum bo'lsa `needs_checking` (post chiqqan bo'lishi mumkin — avtomatik qayta urilmaydi). Hech bir yuborish `sending`da ~3 daqiqadan ortiq turmaydi.
+- **Rasm keshi:** tayyorlangan rasmlar `distribution_images`da saqlanadi; yangi rasm eskisini o'chirmaydi (karusel o'rtasida o'chib ketmasligi uchun), ishlatilganda `last_used_at` yangilanadi. Scheduler tick'i 48 soat ishlatilmaganlarini o'chiradi.
+- **Preflight qoidalari:** karusel — 2..20 element, har biri tayyorlangan (JPEG, hajm, nisbat), xato elementlar alohida ko'rsatiladi. Reel — ommaviy https o'z media URL'i; davomiylik 3 s – 15 daq (xato); hajm ≤ 300 MB (`headStored`, xato); kenglik ≤ 1920 (ogohlantirish); 9:16 emas (masalan 16:9) — faqat ogohlantirish; `video/mp4`; moov boshida (faststart) — yuborishda `probeMp4` bilan ogohlantirish. Hashtag ≤ 5, havola iborasi (bio) standart emas.
+- **Claude:** `preview_distribution` Instagram uchun `media` qaytaradi: `items` (tanlangan, URL/tur/o'lcham/xato), `available` (postdagi muqova + matn rasmlari URL, tur, alt bilan — karusel elementini shu URL bo'yicha tanlang) va `video` xulosasi. `options` tavsifi `images`/`video` va elementlarni tushuntiradi. `list_distribution_presets` `carousel`/`reel`ni sabab bilan ko'rsatadi. Yangi marshrut yo'q (`admin-coverage.ts` o'zgarmagan).
+
+**Meta faktlari (2026-12-08, `developers.facebook.com` — Instagram Platform content-publishing va `ig-user/media` reference):**
+- Karusel API orqali 20 elementgacha; hammasi birinchi rasm bo'yicha kesiladi (default 1:1); Reels karusel elementi bo'la olmaydi. Manba: https://developers.facebook.com/documentation/instagram-platform/content-publishing , https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media
+- Reels: `media_type=REELS`, ommaviy `video_url`, `cover_url` (JPEG ≤ 8 MB), `share_to_feed`; MP4/MOV, moov boshida, H.264/HEVC, AAC, 23–60 fps, kenglik ≤ 1920, nisbat 0.01–10:1 (9:16 tavsiya), 3 s – 15 daq, ≤ 300 MB. Manba: o'sha `ig-user/media` sahifasi.
+- Konteyner holatlari `IN_PROGRESS`, `FINISHED`, `ERROR`, `EXPIRED` (24 soat), `PUBLISHED`; holatni daqiqada bir martadan ko'p so'ramaslik, 5 daqiqagacha. Manba: content-publishing sahifasi.
+
+**UNVERIFIED (2-faza):**
+- Video karusel elementi (`media_type=VIDEO`): hujjat misolida bor, enum'da yo'q — karuselda faqat rasm ishlatiladi.
+- `share_to_feed` standart qiymati — shu sababdan har doim `true` yuboriladi.
+- Kunlik limit: 100 (Rate Limit bo'limi) va 50 (karusel bo'limi) ziddiyati sahifada turibdi; kodda 100. `GET /<IG_ID>/content_publishing_limit` bilan jonli tekshiruv hali yo'q.
+- Reel `thumb_offset`, `cover_url` ning `thumb_offset`dan ustunligi, davomiylik/hajm/kenglik chegaralarining amalda qo'llanishi telefonda sinalmagan; `EXPIRED`/`ERROR` holatlarining aniq xato matnlari.
+
 ---
 
 ## English

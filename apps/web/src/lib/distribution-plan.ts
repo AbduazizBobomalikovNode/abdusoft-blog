@@ -68,6 +68,9 @@ export const PLAN_STATE_LABEL: Record<Exclude<PlanState, "none">, string> = {
   active: "yuborilmoqda",
 };
 
+/** Instagram video/karusel hali tayyorlanmoqda (vaqti kelgan, `processing` xatosi bilan qayta rejalashtirilgan). */
+export const PLAN_PROCESSING_LABEL = "Instagram videoni tayyorlamoqda";
+
 export interface PlanSummaryLine {
   provider: DistributionProviderId;
   label: string;
@@ -96,7 +99,7 @@ export function planSummaryLines(items: DistributionItemDto[], nameOf: (provider
       label: nameOf(provider),
       phrase: planPhrase(item.planDelayMinutes ?? 0),
       state,
-      stateLabel: PLAN_STATE_LABEL[state],
+      stateLabel: item.status === "scheduled" && item.lastErrorKind === "processing" ? PLAN_PROCESSING_LABEL : PLAN_STATE_LABEL[state],
       scheduledAt: item.status === "scheduled" ? item.scheduledAt : null,
       error: state === "failed" ? item.lastErrorMessage : null,
     });

@@ -664,6 +664,48 @@ describe("variants: presets, choices, options", () => {
     expect(sch.distribution).toMatchObject({ status: "scheduled", presetKey: "short" });
   });
 
+  describe("instagram media (carousel / reel)", () => {
+    const HOST = "https://blog.example.test/uploads";
+    const doc = (...srcs: string[]) => ({ type: "doc", content: srcs.map((src) => ({ type: "image", attrs: { src, alt: `alt ${src.split("/").pop()}` } })) });
+    const VIDEO = { url: `${HOST}/main.mp4`, posterUrl: `${HOST}/poster.png`, width: 1080, height: 1920, seconds: 30, mime: "video/mp4" as const };
+
+    it("preview_distribution: carousel returns media (items, available with URLs, no video); reel returns the video summary", async () => {
+      const post = await fx.insertPost({ coverUrl: `${HOST}/cover.jpg`, contentJson: doc(`${HOST}/a.jpg`, `${HOST}/b.jpg`), mainVideo: VIDEO });
+      await fx.insertAccount("instagram", NOW);
+      const car = await ok("preview_distribution", { post_id: post.id, channel: "instagram", preset_key: "carousel" });
+      expect(car.media).toMatchObject({ kind: "images", layout: "carousel" });
+      expect(car.media.items.map((i: Json) => i.url)).toEqual([`${HOST}/cover.jpg`, `${HOST}/a.jpg`, `${HOST}/b.jpg`]);
+      expect(car.media.available.map((i: Json) => [i.url, i.kind])).toEqual([[`${HOST}/cover.jpg`, "cover"], [`${HOST}/a.jpg`, "content"], [`${HOST}/b.jpg`, "content"]]);
+      expect(car.untrustedFields).toContain("media.available[].alt");
+      // Explicit items by URL: order is kept.
+      const picked = await ok("preview_distribution", { post_id: post.id, channel: "instagram", preset_key: "carousel", options: { media: { items: [`${HOST}/b.jpg`, `${HOST}/cover.jpg`].map((url) => ({ url, kind: "content" })) } } });
+      expect(picked.media.items.map((i: Json) => i.url)).toEqual([`${HOST}/b.jpg`, `${HOST}/cover.jpg`]);
+      const reel = await ok("preview_distribution", { post_id: post.id, channel: "instagram", preset_key: "reel" });
+      expect(reel.media).toMatchObject({ kind: "video", video: { url: VIDEO.url, width: 1080, height: 1920, seconds: 30 } });
+      // Not Instagram: no media block.
+      expect((await ok("preview_distribution", { post_id: post.id, channel: "x" })).media).toBeUndefined();
+      expect(await db.select().from(s.distributions)).toHaveLength(0);
+      expect(mock.calls).toHaveLength(0);
+    });
+
+    it("images/video on a non-Instagram channel are refused with the validation text; the options description documents the media fields", async () => {
+      const post = await fx.insertPost({ mainVideo: VIDEO });
+      await fx.insertAccount("linkedin", NOW);
+      const bad = await fails("send_distribution", { post_id: post.id, channel: "linkedin", expected_updated_at: post.updatedAt.toISOString(), options: { media: { kind: "images", layout: "carousel" } } }, "unprocessable");
+      expect(JSON.stringify(bad)).toMatch(/hali qo'llanmaydi/);
+      const dry = await ok("send_distribution", { post_id: post.id, channel: "linkedin", expected_updated_at: post.updatedAt.toISOString(), options: { media: { kind: "video" } }, dry_run: true });
+      expect(dry.canSend).toBe(false);
+      expect(JSON.stringify(dry)).toMatch(/hali qo'llanmaydi/);
+      const tools = (await mcpCall(app, full, "tools/list")).body.result.tools as Json[];
+      const preview = (tools).find((t) => t.name === "preview_distribution");
+      const desc = preview.inputSchema.properties.options.description as string;
+      expect(desc).toMatch(/Instagram ONLY/);
+      expect(desc).toMatch(/2\.\.20/);
+      expect(desc).toMatch(/media\.available/);
+      expect(await db.select().from(s.distributions)).toHaveLength(0);
+    });
+  });
+
   it("set_distribution_plan uses the choice when no version/text/variant is passed; accepts preset_key; create/update version accept preset_key/options", async () => {
     await fx.insertAccount("x", NOW);
     const post = await fx.insertPost({ status: "draft", publishedAt: null });

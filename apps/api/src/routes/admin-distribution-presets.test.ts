@@ -52,7 +52,7 @@ describe("GET presets", () => {
     const res = await call(url, admin.cookie);
     expect(res.status).toBe(200);
     const body = await json<{ provider: string; presets: Array<{ key: string; text: string; length: number; limit: number; checks: unknown[]; canSend: boolean; options: { hashtags: { max: number } } }>; choice: unknown; defaultOptions: { hashtags: { max: number } } }>(res);
-    expect(body.presets.map((p) => p.key)).toEqual(["short", "medium", "full"]);
+    expect(body.presets.map((p) => p.key)).toEqual(["short", "medium", "full", "carousel", "reel"]);
     for (const p of body.presets) {
       expect(p.limit).toBe(2200);
       expect(p.length).toBeLessThanOrEqual(2200);
