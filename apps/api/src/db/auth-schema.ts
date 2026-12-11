@@ -254,3 +254,29 @@ export const oauthClientAssertion = pgTable("oauth_client_assertion", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 });
 
+
+// ---- Qurilma kodi bilan kirish (RFC 8628): `deviceAuthorization()` plagin'i jadvali (better-auth 1.7.28 sxemasi) ----
+export const deviceCode = pgTable(
+  "device_code",
+  {
+    id: text("id").primaryKey(),
+    deviceCode: text("device_code").notNull(),
+    userCode: text("user_code").notNull(),
+    userId: text("user_id").references(() => user.id, { onDelete: "cascade" }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    status: text("status").notNull(),
+    lastPolledAt: timestamp("last_polled_at", { withTimezone: true }),
+    pollingInterval: integer("polling_interval"),
+    clientId: text("client_id"),
+    scope: text("scope"),
+    // Anti-phishing (RFC 8628 5.4): kodni so'ragan qurilmaning IP/UA va vaqti — admin tasdiqlashdan oldin ko'radi.
+    requestIp: text("request_ip"),
+    userAgent: text("user_agent"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("device_code_device_code_idx").on(t.deviceCode),
+    uniqueIndex("device_code_user_code_idx").on(t.userCode),
+    index("device_code_expires_at_idx").on(t.expiresAt),
+  ],
+);

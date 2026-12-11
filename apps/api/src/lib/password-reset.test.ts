@@ -311,7 +311,7 @@ describe("connector plugin stays unloaded while MCP_ENABLED is off", () => {
   it("registers no plugins on the auth instance, yet the reset flow works", async () => {
     const { auth } = await import("./auth.js");
     // Faqat bearer (Authorization: Bearer ... ) plagini; MCP/OAuth plaginlari yuklanmaydi.
-    expect((auth.options.plugins ?? []).map((p) => p.id)).toEqual(["bearer"]);
+    expect((auth.options.plugins ?? []).map((p) => p.id)).toEqual(["device-authorization", "device-login-guard", "bearer"]);
     expect(await import("../config.js").then((m) => m.config.MCP_ENABLED)).toBe(false);
   });
 });
