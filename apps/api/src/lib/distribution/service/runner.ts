@@ -246,7 +246,10 @@ export async function runDistribution(id: string, now: Date = distNow()): Promis
     // paytida ko'rsatilgani (`renderedText`): postning keyingi tahriri yuboriladigan matnni jimgina o'zgartirmaydi.
     // Instagram: konteyner allaqachon yaratilgan bo'lsa, har 60 soniyada qayta tayyorlash paytidagi vaqtinchalik xato (rasm yuklanmadi va h.k.)
     // qatorni `failed`ga o'tkazmasin: konteyner saqlanadi, 30 daqiqa muddatigacha qayta tekshiriladi (urinish hisoblanmaydi).
-    const holdingContainer = MEDIA_RESUME_PROVIDERS.has(providerId) && row.partial?.containerId ? partialFromStrings(row.partial) : null;
+    // Threads: faqat media konteyneri (karusel — child'lar bor, yoki video) va yangi shakldagi partial (`contentKey`) uchun. Eski qator (`containerCreatedAt`siz) va
+    // TEXT zanjir qismlari bu yo'lga tushmaydi: aks holda haqiqiy xato o'rniga "konteyner 30 daqiqada tayyor bo'lmadi" chiqadi va qism 30 daqiqagacha aylanadi.
+    const threadsMediaHold = providerId !== "threads" || (Boolean(row.partial?.contentKey) && (Boolean(row.partial?.childIds) || row.options?.media.kind === "video"));
+    const holdingContainer = MEDIA_RESUME_PROVIDERS.has(providerId) && row.partial?.containerId && threadsMediaHold ? partialFromStrings(row.partial) : null;
     const hold = (message: string) => new DistributionError({ kind: "processing", step: "poll", partial: holdingContainer!, message });
     let plan: Awaited<ReturnType<typeof resolvePlan>>;
     try {

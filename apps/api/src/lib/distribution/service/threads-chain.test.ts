@@ -197,6 +197,33 @@ describe("processing (Threads container)", () => {
   });
 });
 
+describe("holding a saved container when the re-plan fails (Threads)", () => {
+  const LONG = "x".repeat(600);
+  const insertRow = async (partial: Record<string, string>, over: Partial<typeof s.distributions.$inferInsert> = {}) => {
+    const post = await fx.insertPost();
+    const [row] = await db.insert(s.distributions).values({ postId: post.id, provider: "threads", status: "scheduled", scheduledAt: now(), renderedText: LONG, accountExternalId: "T1", partial, step: "poll", ...over }).returning();
+    return row!.id;
+  };
+  it("a legacy row (containerId only, no contentKey) fails with the real check error instead of the container-hold message", async () => {
+    const id = await insertRow({ containerId: "C1" });
+    expect(await runner.runDistribution(id, now())).toBe("failed");
+    const row = await rowOf(id);
+    expect(row).toMatchObject({ status: "failed", lastErrorKind: "validation_rejected" });
+    expect(row.lastErrorMessage).toContain("Tekshiruv o'tmadi");
+    expect(inputs).toHaveLength(0);
+  });
+  it("a TEXT chain part (contentKey, no children, no video) is not held either", async () => {
+    const id = await insertRow({ containerId: "C1", containerCreatedAt: now().toISOString(), contentKey: "k1" });
+    expect(await runner.runDistribution(id, now())).toBe("failed");
+    expect(await rowOf(id)).toMatchObject({ status: "failed", lastErrorKind: "validation_rejected" });
+  });
+  it("a carousel container (childIds + contentKey) is still held while the check fails", async () => {
+    const id = await insertRow({ containerId: "C1", childIds: "11,12", containerCreatedAt: now().toISOString(), contentKey: "k1" });
+    expect(await runner.runDistribution(id, now())).toBe("retry");
+    expect(await rowOf(id)).toMatchObject({ status: "scheduled", partial: { containerId: "C1" } });
+  });
+});
+
 describe("recovery of an interrupted chain", () => {
   const stale = (over: Partial<typeof s.distributions.$inferInsert>) => async () => {
     const post = await fx.insertPost();

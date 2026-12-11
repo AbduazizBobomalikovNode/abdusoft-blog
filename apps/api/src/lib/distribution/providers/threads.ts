@@ -292,6 +292,8 @@ export function createThreadsProvider(options: ThreadsOptions = {}): Distributio
     http: HostClient;
     ref: ReturnType<typeof graphRefine>;
     input: PublishInput;
+    /** Oxirgi muvaffaqiyatli chop etilgan qismning partial'i (`thread.onProgress` yiqilsa xatoga qo'shiladi). */
+    lastPartial?: PartialRefs;
   }
 
   /** Konteyner holati: FINISHED -> tayyor; IN_PROGRESS -> kutish; ERROR/EXPIRED -> bo'sh partial (qayta urinish yangisini yaratadi); PUBLISHED -> `outcome_unknown`. */
@@ -333,6 +335,10 @@ export function createThreadsProvider(options: ThreadsOptions = {}): Distributio
     const key = contentKeyOf(keyInput, { part: i, replyTo: replyTo ?? null, link, topicTag });
 
     let resume: PartialRefs | undefined = resumeAllowed ? input.resume : undefined;
+    // `publish` bosqichida uzilgan, lekin ishlatsa bo'ladigan resume (konteyner) yo'q: post chiqqan bo'lishi mumkin — yangi konteyner yaratilmaydi.
+    if (resumeAllowed && input.resumeStep === "publish" && !resume?.containerId) {
+      throw new DistributionError({ kind: "outcome_unknown", step: "publish", message: "Threads: oldingi yuborish natijasi noma'lum (konteyner saqlanmagan) — profilni tekshiring, qayta yaratilmadi" });
+    }
     if (resume && (resume.containerId || resume.childIds?.length) && !resumeIsUsable(resume, key, deps.now?.() ?? new Date())) {
       // Kontent o'zgargan yoki eskirgan. `publish` bosqichida uzilgan bo'lsa post chiqqan bo'lishi mumkin: qayta yaratilmaydi.
       if (input.resumeStep === "publish") throw new DistributionError({ kind: "outcome_unknown", step: "publish", partial: resume, message: "Threads: oldingi yuborish natijasi noma'lum va kontent o'zgargan — profilni tekshiring, qayta yaratilmadi" });
@@ -400,6 +406,7 @@ export function createThreadsProvider(options: ThreadsOptions = {}): Distributio
       const id = str(asRecord(pub.json).id);
       if (!id) throw new DistributionError({ kind: "outcome_unknown", status: pub.status, message: "Threads post id qaytarmadi — qayta urinmang, profilni tekshiring" });
       if (!isThreadsId(id)) throw new DistributionError({ kind: "outcome_unknown", status: pub.status, message: "Threads post id'si noto'g'ri shaklda — post chiqqan bo'lishi mumkin, qayta urinmang, profilni tekshiring" });
+      c.lastPartial = partial;
       return id;
     } catch (e) {
       throw e instanceof DistributionError ? e.with({ step: "publish", partial }) : e;
@@ -433,7 +440,7 @@ export function createThreadsProvider(options: ThreadsOptions = {}): Distributio
           await thread.onProgress([...ids]);
         } catch {
           // Post platformada bor, lekin id saqlanmadi: avtomatik davom etilsa dublikat bo'ladi -> "natija noma'lum" (odam tekshiradi).
-          throw new DistributionError({ kind: "outcome_unknown", step: "publish", message: `Zanjir: ${ids.length} ta post chiqdi, lekin holat saqlanmadi (id: ${ids.join(", ")}) — platformada tekshiring` });
+          throw new DistributionError({ kind: "outcome_unknown", step: "publish", ...(c.lastPartial ? { partial: c.lastPartial } : {}), message: `Zanjir: ${ids.length} ta post chiqdi, lekin holat saqlanmadi (id: ${ids.join(", ")}) — platformada tekshiring` });
         }
       }
     }
@@ -506,8 +513,9 @@ export function createThreadsProvider(options: ThreadsOptions = {}): Distributio
     measureText: threadsLength,
 
     preflight(input: PreflightInput): ChannelCheck[] {
-      const text = input.text ?? renderText(input.post);
       const parts = input.threadsParts;
+      // Zanjirda `input.text` — muzlatilgan BUTUN matn (qismlar `---` bilan); 0-qism tekshiruvi/havolalari faqat `parts[0]` bo'yicha.
+      const text = parts && parts.length > 0 ? parts[0]!.text : (input.text ?? renderText(input.post));
       const out: ChannelCheck[] = [textCheck({ text, used: threadsLength(text), limit: THREADS_TEXT_MAX, unitLabel: "birlik" })];
       if (parts) {
         // Zanjir: 0-qism yuqoridagi `text` tekshiruvi bilan bir xil; qolganlari alohida. Havola javobi (`reply`) 10 qismdan tashqari ruxsat etiladi.
@@ -516,7 +524,8 @@ export function createThreadsProvider(options: ThreadsOptions = {}): Distributio
           if (!parts[i]!.text.trim()) out.push(check({ id: `text.part.${i + 1}`, group: "text", status: "error", title: `${i + 1}-post`, message: `${i + 1}-post matni bo'sh`, value: `${used} birlik`, limit: `${THREADS_POST_LIMIT} birlik` }));
           else if (used > THREADS_POST_LIMIT) out.push(check({ id: `text.part.${i + 1}`, group: "text", status: "error", title: `${i + 1}-post`, message: `${i + 1}-post ${used - THREADS_POST_LIMIT} birlikka oshib ketgan — qisqartiring`, value: `${used} birlik`, limit: `${THREADS_POST_LIMIT} birlik` }));
         }
-        if (parts.length > THREADS_CHAIN_MAX_PARTS + 1) out.push(check({ id: "text.parts", group: "text", status: "error", title: "Zanjir uzunligi", message: `Zanjir ${THREADS_CHAIN_MAX_PARTS} ta postdan oshmasligi kerak (havola javobi bundan tashqari)`, value: String(parts.length), limit: String(THREADS_CHAIN_MAX_PARTS + 1) }));
+        const maxParts = THREADS_CHAIN_MAX_PARTS + (input.replyLinkPart ? 1 : 0);
+        if (parts.length > maxParts) out.push(check({ id: "text.parts", group: "text", status: "error", title: "Zanjir uzunligi", message: `Zanjir ${THREADS_CHAIN_MAX_PARTS} ta postdan oshmasligi kerak (havola javobi bundan tashqari)`, value: String(parts.length), limit: String(maxParts) }));
       }
       // Havolalar: har post uchun matndagi noyob URL'lar + (matnda yo'q bo'lsa) `link_attachment`; <= 5.
       const linkCount = (t: string, attachment: string | null): number => {
@@ -524,7 +533,7 @@ export function createThreadsProvider(options: ThreadsOptions = {}): Distributio
         if (attachment) set.add(attachment);
         return set.size;
       };
-      const linkCounts = (parts ?? [{ text, linkAttachment: null }]).map((pt, i) => linkCount(i === 0 ? text : pt.text, pt.linkAttachment));
+      const linkCounts = (parts ?? [{ text, linkAttachment: null }]).map((pt) => linkCount(pt.text, pt.linkAttachment));
       const maxLinks = Math.max(0, ...linkCounts);
       if (maxLinks > THREADS_LINKS_MAX) out.push(check({ id: "text.links", group: "text", status: "error", title: "Havolalar", message: "Bitta postda 5 tadan ortiq noyob havola bo'lmasligi kerak", value: String(maxLinks), limit: String(THREADS_LINKS_MAX) }));
       if (!isPublicHttpsUrl(input.post.url)) out.push(check({ id: "config.url", group: "config", status: "error", title: "Havola", message: "Maqola havolasi ochiq https URL bo'lishi kerak", value: input.post.url }));

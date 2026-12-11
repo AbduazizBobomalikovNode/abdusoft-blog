@@ -176,6 +176,30 @@ describe("Threads chain", () => {
   });
 });
 
+describe("Threads chain: part published but onProgress failed", () => {
+  it("the error carries the published part's partial; the retry resumes that container (no second container) and PUBLISHED -> outcome_unknown", async () => {
+    const m = server();
+    let saved: PartialRefs | undefined;
+    const err = await p.publish({ deps: makeDeps(m.fetch), account }, chain({ onProgress: async (_s, pr) => void (saved = pr) }, { onProgress: async () => { throw new Error("db down"); } })).catch((e: unknown) => e);
+    expect(err).toMatchObject({ kind: "outcome_unknown", step: "publish", partial: { containerId: "201" } });
+    expect(posts(m.calls)).toHaveLength(1);
+    // Qayta urinish: saqlangan partial bilan — yangi konteyner YO'Q (Meta konteyner PUBLISHED deydi).
+    const retry = server({ statuses: { "201": [{ status: "PUBLISHED" }] } });
+    const err2 = await p.publish({ deps: makeDeps(retry.fetch), account }, chain({ resume: saved, resumeStep: "publish" })).catch((e: unknown) => e);
+    expect(err2).toMatchObject({ kind: "outcome_unknown" });
+    expect(posts(retry.calls)).toHaveLength(0);
+    expect(publishes(retry.calls)).toHaveLength(0);
+  });
+
+  it("resumeStep=publish without a usable resume -> outcome_unknown, nothing is created", async () => {
+    const m = server();
+    const err = await p.publish({ deps: makeDeps(m.fetch), account }, chain({ resumeStep: "publish" })).catch((e: unknown) => e);
+    expect(err).toMatchObject({ kind: "outcome_unknown", step: "publish" });
+    expect(posts(m.calls)).toHaveLength(0);
+    expect(m.calls).toHaveLength(0);
+  });
+});
+
 describe("Threads legacy single post", () => {
   it("without input.thread: TEXT + link_attachment as before, no reply_to_id/topic_tag", async () => {
     const m = server();
@@ -227,11 +251,35 @@ describe("Threads preflight (media, chain, links)", () => {
   it("chain parts: <= 500 units each, count <= 11 (10 + reply link part), 12 is an error", () => {
     const part = (t: string, l: string | null = null) => ({ text: t, linkAttachment: l });
     const eleven = Array.from({ length: 11 }, (_, i) => part(`p${i}`, i === 10 ? POST_FIXTURE.url : null));
-    expect(ids(p.preflight({ post: POST_FIXTURE, text: "p0", threadsParts: eleven }), "error")).toEqual([]);
+    expect(ids(p.preflight({ post: POST_FIXTURE, text: "p0", threadsParts: eleven, replyLinkPart: true }), "error")).toEqual([]);
     const twelve = [...eleven, part("p11")];
-    expect(ids(p.preflight({ post: POST_FIXTURE, text: "p0", threadsParts: twelve }), "error")).toEqual(["text.parts"]);
+    expect(ids(p.preflight({ post: POST_FIXTURE, text: "p0", threadsParts: twelve, replyLinkPart: true }), "error")).toEqual(["text.parts"]);
     const long = p.preflight({ post: POST_FIXTURE, text: "p0", threadsParts: [part("p0"), part("a".repeat(497) + "\u{1F600}")] });
     expect(ids(long, "error")).toEqual(["text.part.2"]);
+  });
+
+  it("a full-length chain (joined text far above 500) passes: text check uses parts[0], each part is checked on its own", () => {
+    const part = (t: string) => ({ text: t, linkAttachment: null });
+    const parts = Array.from({ length: 10 }, (_, i) => part(`${i}: ${"a".repeat(400)}`));
+    const joined = parts.map((x) => x.text).join("\n---\n");
+    expect(ids(p.preflight({ post: POST_FIXTURE, text: joined, threadsParts: parts }), "error")).toEqual([]);
+    const bad = [part("a".repeat(501)), ...parts.slice(1)];
+    expect(ids(p.preflight({ post: POST_FIXTURE, text: joined, threadsParts: bad }), "error")).toEqual(["text.length"]);
+  });
+
+  it("11 parts need the reply link part: attachment mode -> error, 10 parts + reply -> ok", () => {
+    const part = (t: string, l: string | null = null) => ({ text: t, linkAttachment: l });
+    const eleven = Array.from({ length: 11 }, (_, i) => part(`p${i}`, i === 10 ? POST_FIXTURE.url : null));
+    expect(ids(p.preflight({ post: POST_FIXTURE, text: "p0", threadsParts: eleven }), "error")).toEqual(["text.parts"]);
+    const tenPlusReply = [...eleven.slice(0, 10), part("To'liq maqola:", POST_FIXTURE.url)];
+    expect(ids(p.preflight({ post: POST_FIXTURE, text: "p0", threadsParts: tenPlusReply, replyLinkPart: true }), "error")).toEqual([]);
+  });
+
+  it("part-0 link count uses parts[0], not the whole chain text", () => {
+    const u = (n: number, k: number) => Array.from({ length: n }, (_, i) => `https://a.uz/${k}/${i}`);
+    const parts = [0, 1, 2].map((k) => ({ text: u(3, k).join(" "), linkAttachment: null }));
+    const joined = parts.map((x) => x.text).join("\n---\n");
+    expect(ids(p.preflight({ post: POST_FIXTURE, text: joined, threadsParts: parts }), "error")).toEqual([]);
   });
 
   it("links: unique URLs per part (text + link_attachment) <= 5", () => {

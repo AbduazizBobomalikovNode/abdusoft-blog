@@ -330,6 +330,7 @@ export async function resolvePlan(postId: string, providerId: ProviderId, opts: 
   // --- Threads: yuboriladigan postlar (zanjir / havola javobi) va mavzu tegi ---
   let threadsParts: ThreadsPartPreview[] | null = null;
   let topicTag: string | null = null;
+  let replyLinkPart = false;
   if (providerId === "threads" && options && variant) {
     topicTag = variant.topicTag;
     const hasMedia = multiMedia || Boolean(imageUrl) || options.media.kind !== "none";
@@ -337,6 +338,8 @@ export async function resolvePlan(postId: string, providerId: ProviderId, opts: 
       const units = threadsLength(p.text);
       return { text: p.text, units, over: units > THREADS_POST_LIMIT, linkAttachment: p.linkAttachment };
     });
+    // `threadsPublishParts` `reply` joylashuvida (havola bor, media-dan qat'i nazar) oxiriga qo'shimcha havola javobi qo'shadi.
+    replyLinkPart = threadsParts.length > 0 && effectiveLinkPlacement("threads", options) === "reply" && post.url.trim() !== "";
     // Javob yozish (zanjir yoki havola javobi) `threads_manage_replies` ruxsatini talab qiladi; eski ulangan akkauntlarda bo'lmasligi mumkin.
     if (threadsParts.length > 1 && account && !account.scopes.includes(THREADS_REPLIES_SCOPE)) {
       checks.push(check({ id: "dist.scope.replies", group: "config", status: "error", title: "Javob yozish ruxsati", message: "Threads: javob yozish ruxsati yo'q — akkauntni qayta ulang" }));
@@ -352,6 +355,7 @@ export async function resolvePlan(postId: string, providerId: ProviderId, opts: 
     ...(preflightMedia ? { media: preflightMedia } : {}),
     ...(threadsParts ? { threadsParts: threadsParts.map((p) => ({ text: p.text, linkAttachment: p.linkAttachment })) } : {}),
     ...(providerId === "threads" ? { topicTag } : {}),
+    ...(replyLinkPart ? { replyLinkPart } : {}),
     ...(currentReadme !== undefined ? { currentReadme } : {}),
   };
   // Karusel/Reelda bitta rasm yo'q: provayderning "Rasm majburiy" (media.required) tekshiruvi bu rejimga tegishli emas.

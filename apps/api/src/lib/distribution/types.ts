@@ -193,6 +193,8 @@ export interface PreflightInput {
   threadsParts?: readonly { text: string; linkAttachment: string | null }[];
   /** Faqat Threads: `topic_tag` (`toThreadsTopicTag`) yoki `null`. */
   topicTag?: string | null;
+  /** Faqat Threads: `threadsParts`ning oxirgi bo'lagi — havola javobi (`reply`); u `THREADS_CHAIN_MAX_PARTS` sanog'iga kirmaydi. */
+  replyLinkPart?: boolean;
 }
 
 /** Yuborish media'si: karusel (child konteynerlar), Instagram Reel yoki umumiy video (Threads). */

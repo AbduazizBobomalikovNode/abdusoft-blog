@@ -360,6 +360,18 @@ describe("Threads", () => {
   });
 });
 
+describe("Threads chain: long frozen text", () => {
+  it("a chain whose joined text is far above 500 units but every part fits is sendable (real chain preset)", async () => {
+    const p = await post();
+    await fx.insertAccount("threads", NOW, { scopes: ["threads_basic", "threads_content_publish", "threads_manage_replies"] });
+    const long = Array.from({ length: 4 }, (_, i) => `${i + 1}-qism ${"a".repeat(380)}`).join("\n---\n");
+    const pv = (await prepare.buildPreview(p.id, "threads", { overrides: { presetKey: "chain", text: long } }))!;
+    expect(pv.threadsParts!.length).toBeGreaterThanOrEqual(4);
+    expect(pv.checks.filter((c) => c.status === "error")).toEqual([]);
+    expect(pv.canSend).toBe(true);
+  });
+});
+
 describe("Instagram hashtags: 5", () => {
   it("default render uses at most 5; preflight errors above 5 and accepts 5", async () => {
     const tags = ["a1", "b2", "c3", "d4", "e5", "f6", "g7", "h8"];
