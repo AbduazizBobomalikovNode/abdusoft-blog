@@ -18,6 +18,10 @@ import {
   socialBlocksFromDoc,
   SOCIAL_TEXT_LIMITS,
   threadsPublishParts,
+  carouselBounds,
+  xPublishParts,
+  X_IMAGES_MAX,
+  X_IMAGES_MIN,
   toHashtags,
   toThreadsTopicTag,
   validateDistributionOptions,
@@ -200,7 +204,8 @@ describe("options schema and rules", () => {
     expect(validateDistributionOptions("threads", { ...li, link: { include: true, placement: "attachment" } })).toBeNull();
     expect(validateDistributionOptions("instagram", { ...li, link: { include: true, placement: "bio" } })).toBeNull();
     expect(validateDistributionOptions("linkedin", { ...li, link: { include: true, placement: "bio" } })).toMatch(/bio/);
-    expect(validateDistributionOptions("x", { ...li, link: { include: true, placement: "reply" } })).toMatch(/reply/);
+    expect(validateDistributionOptions("x", { ...li, link: { include: true, placement: "reply" } })).toBeNull();
+    expect(validateDistributionOptions("x", { ...li, link: { include: true, placement: "attachment" } })).toMatch(/attachment/);
     expect(validateDistributionOptions("instagram", { ...li, link: { include: false, placement: "none" }, hashtags: { max: 6 } })).toMatch(/5/);
     expect(validateDistributionOptions("linkedin", { ...li, thread: { enabled: true, numbering: false } })).toMatch(/X/);
     expect(validateDistributionOptions("instagram", { ...li, link: { include: false, placement: "none" }, thread: { enabled: false, numbering: true } })).toMatch(/X/);
@@ -440,5 +445,56 @@ describe("Threads: presets, placements, topic tag and media rules", () => {
       expect(r.map((p) => p.text)).toEqual(v.threadParts);
       expect(r[r.length - 1]!.linkAttachment).toBe(URL);
     });
+  });
+});
+
+describe("X: media rules and the reply link", () => {
+  const x = defaultDistributionOptions("x");
+  const carousel = { kind: "images" as const, source: "auto" as const, layout: "carousel" as const };
+
+  it("image count bounds are 2..4 for X (Instagram/Threads unchanged)", () => {
+    expect(carouselBounds("x")).toEqual({ min: X_IMAGES_MIN, max: X_IMAGES_MAX, autoMax: X_IMAGES_MAX });
+    expect([X_IMAGES_MIN, X_IMAGES_MAX]).toEqual([2, 4]);
+    expect(carouselBounds("instagram").max).toBe(INSTAGRAM_CAROUSEL_MAX);
+    const items = (n: number) => Array.from({ length: n }, (_, i) => ({ url: `https://a.test/${i}.jpg`, kind: "content" as const }));
+    expect(validateDistributionOptions("x", { ...x, media: { ...carousel, items: items(4) } })).toBeNull();
+    expect(validateDistributionOptions("x", { ...x, media: { ...carousel, items: items(5) } })).toMatch(/2–4/);
+    expect(validateDistributionOptions("x", { ...x, media: { ...carousel, items: items(1) } })).toMatch(/2–4/);
+    expect(validateDistributionOptions("x", { ...x, media: { kind: "video", source: "auto" } })).toBeNull();
+  });
+
+  it("X presets: images / video are media-only, linkless (cheap), no thread", () => {
+    for (const key of ["images", "video"]) {
+      const preset = findDistributionPreset("x", key)!;
+      expect(preset.options.link).toEqual({ include: false, placement: "none" });
+      expect(preset.options.thread?.enabled).toBe(false);
+      expect(validateDistributionOptions("x", preset.options)).toBeNull();
+    }
+    expect(findDistributionPreset("x", "images")!.options.media).toMatchObject({ kind: "images", layout: "carousel" });
+    expect(findDistributionPreset("x", "video")!.options.media.kind).toBe("video");
+  });
+
+  it("reply placement: the text has NO url; xPublishParts appends one reply tweet with the url (single post or chain)", () => {
+    const opts = { ...x, link: { include: true, placement: "reply" as const } };
+    const v = buildSocialVariant("x", POSTS.normal!, opts);
+    expect(v.text).not.toContain(URL);
+    expect(v.urlInText).toBe(false);
+    const single = xPublishParts(v.text, opts, URL);
+    expect(single.linkReply).toBe(true);
+    expect(single.parts).toEqual([v.text, `To'liq maqola: ${URL}`]);
+    const chain = { ...opts, thread: { enabled: true, numbering: false } };
+    const cv = buildSocialVariant("x", POSTS.normal!, chain);
+    const parts = xPublishParts(cv.text, chain, URL);
+    expect(parts.parts).toHaveLength(cv.threadParts!.length + 1);
+    expect(parts.parts.at(-1)).toBe(`To'liq maqola: ${URL}`);
+    expect(parts.parts.slice(0, -1).every((t) => !t.includes(URL))).toBe(true);
+  });
+
+  it("no reply tweet for text/none placements, include=false, an empty text or an empty url", () => {
+    expect(xPublishParts("Salom", x, URL)).toEqual({ parts: ["Salom"], linkReply: false });
+    expect(xPublishParts("Salom", { ...x, link: { include: false, placement: "reply" } }, URL).linkReply).toBe(false);
+    expect(xPublishParts("Salom", { ...x, link: { include: true, placement: "reply" } }, " ").linkReply).toBe(false);
+    expect(xPublishParts("  ", { ...x, link: { include: true, placement: "reply" } }, URL)).toEqual({ parts: [], linkReply: false });
+    expect(xPublishParts("A\n---\nB", { ...x, thread: { enabled: true, numbering: false } }, URL).parts).toEqual(["A", "B"]);
   });
 });

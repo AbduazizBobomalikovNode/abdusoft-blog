@@ -22,4 +22,6 @@ export interface SocialPreviewModel {
   threadsParts?: ThreadsPartPreview[] | null;
   /** Faqat Threads: "Mavzu tegi" (`topic_tag`); yo'q/`null` — tegsiz. */
   topicTag?: string | null;
+  /** Faqat X: havola `reply` joyida bo'lsa — oxirgi javob tvitining matni (`xPublishParts`); yo'q/`null` — javob tviti yo'q. */
+  xLinkReply?: string | null;
 }

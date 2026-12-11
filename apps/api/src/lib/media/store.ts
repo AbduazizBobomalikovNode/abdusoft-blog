@@ -411,11 +411,19 @@ export async function headStored(key: string): Promise<{ size: number; contentTy
       const res = await client.send(new HeadObjectCommand({ Bucket: r2.bucket, Key: key }));
       return { size: res.ContentLength ?? 0, contentType: res.ContentType ?? null };
     }
-    const s = await stat(path.join(uploadsDir, key));
+    const s = await stat(resolveUploadPath(key));
     return { size: s.size, contentType: null };
   } catch {
     return null;
   }
+}
+
+/** Mahalliy saqlash yo'li: kalit `uploads/` dan tashqariga chiqmasligi shart (`\`, NUL va `..` rad etiladi). */
+export function resolveUploadPath(key: string): string {
+  if (key.includes("\\") || key.includes("\0")) throw new Error("Noto'g'ri saqlash kaliti");
+  const full = path.resolve(uploadsDir, key);
+  if (!full.startsWith(uploadsDir + path.sep)) throw new Error("Saqlash kaliti uploads papkasidan tashqarida");
+  return full;
 }
 
 /** Obyektning `[offset, offset+length)` oralig'ini o'qiydi (R2 `Range` yoki mahalliy fayl); fayl oxirida qisqa bo'lishi mumkin. Xato bo'lsa tashlaydi. */
@@ -430,7 +438,7 @@ export async function readStoredRange(key: string, offset: number, length: numbe
     if (bytes && bytes.length > length) throw new Error(`R2 so'ralganidan ko'p bayt qaytardi (${bytes.length} > ${length})`);
     return bytes ? Buffer.from(bytes) : Buffer.alloc(0);
   }
-  const fh = await open(path.join(uploadsDir, key), "r");
+  const fh = await open(resolveUploadPath(key), "r");
   try {
     const buf = Buffer.alloc(length);
     const { bytesRead } = await fh.read(buf, 0, length, offset);

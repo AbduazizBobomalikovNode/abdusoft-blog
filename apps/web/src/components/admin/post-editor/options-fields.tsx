@@ -1,6 +1,6 @@
 "use client";
 
-import { DISTRIBUTION_IMAGE_CHOICES, carouselBounds, mediaToImageChoice, type DistributionMediaPreview, type DistributionOptions, type DistributionProviderId } from "@blog/shared";
+import { DISTRIBUTION_IMAGE_CHOICES, X_VIDEO_MAX_SECONDS, carouselBounds, mediaToImageChoice, type DistributionMediaPreview, type DistributionOptions, type DistributionProviderId } from "@blog/shared";
 import { Label } from "@/components/ui/label";
 import { IMAGE_CHOICE_LABEL } from "@/lib/distribution-ui";
 import { LENGTH_KEYS, LENGTH_LABEL, carouselChangeFor, carouselSelection, changeOptions, hashtagMaxFor, linkPlacementsFor, mediaKindChoices, placementLabel, reelAspectNotice, reelVideoLine, supportsMultiMedia, supportsThreadChain, type OptionsChange, type UiMediaKind } from "@/lib/distribution-variants";
@@ -33,6 +33,7 @@ export function OptionsFields({ provider, options, imageSupported, disabled, thr
   const maxTags = hashtagMaxFor(provider);
   const image = mediaToImageChoice(options.media);
   const isThreads = provider === "threads";
+  const isX = provider === "x";
   const chainSupported = supportsThreadChain(provider);
   const threadOn = options.thread?.enabled === true;
   const threadDisabled = disabled || threadFrozen;
@@ -83,6 +84,9 @@ export function OptionsFields({ provider, options, imageSupported, disabled, thr
         {isThreads && options.link.include && options.link.placement === "reply" ? (
           <p className="text-xs text-muted-foreground" data-testid="dist-opt-reply-note">Havola alohida javob postida havola kartasi bo&apos;lib chiqadi (Threads&apos;da «javoblarni boshqarish» ruxsati kerak).</p>
         ) : null}
+        {provider === "x" && options.link.include && options.link.placement === "reply" ? (
+          <p className="text-xs text-muted-foreground" data-testid="dist-opt-x-reply-note">Havola oxirida alohida javob tvitida chiqadi (zanjir sanog&apos;iga kiradi). URL&apos;li post X API kreditini ko&apos;proq sarflashi mumkin (narx tasdiqlanmagan).</p>
+        ) : null}
         {provider === "instagram" && options.link.include && options.link.placement === "bio" ? (
           <p className="text-xs text-muted-foreground">Matnga «havola profil havolasida» iborasi qo&apos;shiladi (bio&apos;da blog havolasi borligini o&apos;zingiz tekshiring).</p>
         ) : null}
@@ -122,8 +126,8 @@ export function OptionsFields({ provider, options, imageSupported, disabled, thr
               max={bounds.autoMax}
               min={bounds.min}
               disabled={disabled}
-              label="Karusel rasmlari"
-              minMessage={`Karusel uchun kamida ${bounds.min} ta rasm tanlang`}
+              label={isX ? "Rasmlar" : "Karusel rasmlari"}
+              minMessage={isX ? `Kamida ${bounds.min} ta rasm tanlang (ko'pi bilan ${bounds.max})` : `Karusel uchun kamida ${bounds.min} ta rasm tanlang`}
               testId="dist-opt-carousel"
               onChange={(urls) => apply(carouselChangeFor(urls, available))}
             />
@@ -133,10 +137,10 @@ export function OptionsFields({ provider, options, imageSupported, disabled, thr
               <div className="flex flex-col gap-0.5 text-xs text-muted-foreground" data-testid="dist-opt-reel-info">
                 <span>{reelVideoLine(media.video)}</span>
                 {reelAspectNotice(media.video, provider) ? <span className="text-amber-700 dark:text-amber-300" data-testid="dist-opt-reel-aspect">{reelAspectNotice(media.video, provider)}</span> : null}
-                {isThreads ? <span>Video o&apos;z nisbatida yuboriladi (kesilmaydi).</span> : <span>Reel ayni paytda lentaga ham chiqadi.</span>}
+                {isX ? <span data-testid="dist-opt-x-video-note">Video X&apos;ga bo&apos;laklab yuklanadi (<span>{`≤ ${X_VIDEO_MAX_SECONDS} s, ≤ 512 MB, H.264/AAC`}</span>; tasdiqlanmagan) va birinchi tvitga qo&apos;shiladi.</span> : isThreads ? <span>Video o&apos;z nisbatida yuboriladi (kesilmaydi).</span> : <span>Reel ayni paytda lentaga ham chiqadi.</span>}
               </div>
             ) : (
-              <p className="text-xs text-destructive" data-testid="dist-opt-reel-missing">Postda asosiy video yo&apos;q — {isThreads ? "video" : "Reel"} yuborib bo&apos;lmaydi.</p>
+              <p className="text-xs text-destructive" data-testid="dist-opt-reel-missing">Postda asosiy video yo&apos;q — {isThreads || isX ? "video" : "Reel"} yuborib bo&apos;lmaydi.</p>
             )
           ) : null}
         </div>

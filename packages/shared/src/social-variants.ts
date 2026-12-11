@@ -32,12 +32,21 @@ export const INSTAGRAM_CAROUSEL_AUTO_MAX = 10;
 export const THREADS_CAROUSEL_MIN = 2;
 export const THREADS_CAROUSEL_MAX = 20;
 export const THREADS_CAROUSEL_AUTO_MAX = 10;
+/**
+ * X (Twitter) bir postdagi rasmlar soni: 2..4 (`media_ids` <= 4; 1 ta rasm — `image` rejimi). Aralash (rasm + video) yo'q (UNVERIFIED: docs.x.com "up to 4 images, or 1 video, or 1 GIF").
+ * Video: <= 512 MB, <= 140 s (oddiy akkaunt; UNVERIFIED), H.264/AAC.
+ */
+export const X_IMAGES_MIN = 2;
+export const X_IMAGES_MAX = 4;
+export const X_VIDEO_MAX_BYTES = 512 * 1024 * 1024;
+export const X_VIDEO_MAX_SECONDS = 140;
 /** Threads "Mavzu tegi" (`topic_tag`) uzunligi: 1..50 belgi. */
 export const THREADS_TOPIC_TAG_MAX = 50;
 
-/** Karusel elementlari soni chegarasi provayder bo'yicha (Instagram va Threads: 2..20). */
+/** Karusel elementlari soni chegarasi provayder bo'yicha (Instagram va Threads: 2..20; X: 2..4). */
 export function carouselBounds(provider: DistributionProviderId): { min: number; max: number; autoMax: number } {
   if (provider === "threads") return { min: THREADS_CAROUSEL_MIN, max: THREADS_CAROUSEL_MAX, autoMax: THREADS_CAROUSEL_AUTO_MAX };
+  if (provider === "x") return { min: X_IMAGES_MIN, max: X_IMAGES_MAX, autoMax: X_IMAGES_MAX };
   return { min: INSTAGRAM_CAROUSEL_MIN, max: INSTAGRAM_CAROUSEL_MAX, autoMax: INSTAGRAM_CAROUSEL_AUTO_MAX };
 }
 
@@ -117,10 +126,10 @@ function stripUndefined<T extends object>(o: T): T {
 /** Matn chegaralari (API provayderlarining `limits.textMax` bilan bir xil; API testi tengligini tekshiradi). */
 export const SOCIAL_TEXT_LIMITS: Record<Exclude<DistributionProviderId, "github">, number> = { linkedin: 3000, x: 280, threads: 500, instagram: 2200 };
 
-/** Har provayder uchun ruxsat etilgan havola joylari. `reply` — asosiy postga javob (Threads: 3-faza; `threads_manage_replies` kerak). */
+/** Har provayder uchun ruxsat etilgan havola joylari. `reply` — asosiy postga javob (Threads: 3-faza, `threads_manage_replies` kerak; X: 4-faza, havola alohida javob tvitida). */
 export const PROVIDER_LINK_PLACEMENTS: Record<DistributionProviderId, readonly DistributionLinkPlacement[]> = {
   linkedin: ["text", "card", "none"],
-  x: ["text", "none"],
+  x: ["text", "reply", "none"],
   threads: ["text", "attachment", "reply", "none"],
   instagram: ["text", "bio", "none"],
   github: ["none"],
@@ -240,6 +249,8 @@ export const DISTRIBUTION_PRESETS: Record<DistributionProviderId, readonly Distr
     { key: "short", label: "Qisqa", description: "Sarlavha va havola.", options: { length: "s", link: { include: true, placement: "text" }, hashtags: { max: 0 }, thread: { enabled: false, numbering: false }, media: IMG } },
     { key: "no-link", label: "Havolasiz", description: "Havolasiz (arzon) post.", options: { length: "m", link: { include: false, placement: "none" }, hashtags: { max: 2 }, thread: { enabled: false, numbering: false }, media: IMG } },
     { key: "thread", label: "Zanjir", description: "5–8 tvitli zanjir, havola oxirgi tvitda.", options: { length: "l", link: { include: true, placement: "text" }, hashtags: { max: 2 }, thread: { enabled: true, numbering: true }, media: IMG } },
+    { key: "images", label: "Rasmlar", description: "Postdagi 2–4 rasm bitta tvitda (kesilmaydi); 2 ta rasm kerak. Havolasiz (arzon).", options: { length: "m", link: { include: false, placement: "none" }, hashtags: { max: 2 }, thread: { enabled: false, numbering: false }, media: { kind: "images", source: "auto", layout: "carousel" } } },
+    { key: "video", label: "Video", description: "Postning asosiy videosi (<= 140 s, <= 512 MB); asosiy video kerak. Havolasiz (arzon).", options: { length: "m", link: { include: false, placement: "none" }, hashtags: { max: 2 }, thread: { enabled: false, numbering: false }, media: { kind: "video", source: "auto" } } },
   ],
   threads: [
     { key: "short-link", label: "Qisqa + havola", description: "Matn va havola kartasi (link_attachment).", options: { length: "s", link: { include: true, placement: "attachment" }, hashtags: { max: 0 }, media: NO_IMG } },
@@ -693,6 +704,19 @@ export function buildSocialVariant(provider: DistributionProviderId, post: Socia
   const placement = effectiveLinkPlacement(provider, options);
   if ((provider === "x" || provider === "threads") && options.thread?.enabled) return buildThreadChain(provider, post, options, placement);
   return buildSingle(provider, post, options, placement);
+}
+
+/**
+ * X yuborish bo'laklari (SOF): `parts[0]` — asosiy tvit, qolganlari — ketma-ket javoblar (`reply.in_reply_to_tweet_id`).
+ * Zanjir yoqilgan bo'lsa `splitXThread` bo'laklari, aks holda butun matn bitta tvit. Havola joyi `reply` (va havola bor) bo'lsa oxiriga
+ * "To'liq maqola: URL" javob tviti qo'shiladi (`link.include=false` yoki `postUrl` bo'sh — qo'shilmaydi). Web ko'rinishi va API runner'i bir xil funksiyadan foydalanadi.
+ * Qo'shimcha havola tviti `X_THREAD_MAX_PARTS` sanog'iga KIRADI (preflight umumiy sonni tekshiradi).
+ */
+export function xPublishParts(text: string, options: DistributionOptions, postUrl: string): { parts: string[]; linkReply: boolean } {
+  const base = options.thread?.enabled ? splitXThread(text, { numbering: options.thread.numbering, maxParts: X_THREAD_MAX_PARTS }).parts.map((p) => p.text) : text.trim() ? [text] : [];
+  const url = postUrl.trim();
+  const linkReply = base.length > 0 && effectiveLinkPlacement("x", options) === "reply" && url !== "";
+  return { parts: linkReply ? [...base, `${FOLLOW_PHRASE} ${url}`] : base, linkReply };
 }
 
 /** Zanjir bo'laklari sonini tekshirish uchun yordamchi (X). */

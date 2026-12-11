@@ -215,15 +215,17 @@ describe("options validation (phase 1 media gate, provider rules)", () => {
   it("rejects media kinds/sources that are not supported yet with a clear message (images/video: Instagram and Threads only)", async () => {
     const p = await post();
     const carousel = { kind: "images" as const, source: "auto" as const, layout: "carousel" as const };
-    // Boshqa provayderlar: 1-faza rad etishi saqlanadi.
-    for (const provider of ["linkedin", "x"] as const) {
+    // LinkedIn: 1-faza rad etishi saqlanadi (X: karusel/video 4-fazada ruxsat etildi).
+    for (const provider of ["linkedin"] as const) {
       for (const options of [{ media: carousel }, { media: { kind: "video" as const } }]) {
         const r = await actions.saveDraft(A(), p.id, provider, { options });
         expect(!r.ok && r.error.message, `${provider} ${JSON.stringify(options)}`).toMatch(/hali qo'llanmaydi/);
       }
     }
-    // Threads: karusel/video endi ruxsat etilgan (3-faza).
-    for (const options of [{ media: carousel }, { media: { kind: "video" as const } }]) expect((await actions.saveDraft(A(), p.id, "threads", { options })).ok, JSON.stringify(options)).toBe(true);
+    // Threads: karusel/video endi ruxsat etilgan (3-faza); X: ham (4-faza).
+    for (const provider of ["threads", "x"] as const) {
+      for (const options of [{ media: carousel }, { media: { kind: "video" as const } }]) expect((await actions.saveDraft(A(), p.id, provider, { options })).ok, `${provider} ${JSON.stringify(options)}`).toBe(true);
+    }
     // Instagram: bitta rasm rejimida source/items hamon rad etiladi.
     for (const options of [{ media: { source: "content" as const } }, { media: { items: [{ url: "https://x.test/a.jpg", kind: "content" as const }] } }]) {
       const r = await actions.saveDraft(A(), p.id, "instagram", { options });

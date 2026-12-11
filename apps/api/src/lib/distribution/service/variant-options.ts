@@ -17,12 +17,12 @@ import type { ProviderId } from "../types.js";
  * Variant sozlamalarini (`options`/`presetKey`) tekshirish va yozish uchun maydonlarga aylantirish. Sof funksiyalar (DB yo'q).
  */
 
-/** Karusel/video (`images`/`video`) qo'llanadigan provayderlar. */
-export const MEDIA_PROVIDERS: ReadonlySet<ProviderId> = new Set<ProviderId>(["instagram", "threads"]);
+/** Karusel/video (`images`/`video`) qo'llanadigan provayderlar (X: 2-4 rasm yoki 1 video, baytlar bizdan yuklanadi). */
+export const MEDIA_PROVIDERS: ReadonlySet<ProviderId> = new Set<ProviderId>(["instagram", "threads", "x"]);
 
 /**
  * Media cheklovi (provayderga bog'liq). Hamma provayderda: `media.kind` none|image va `source` auto|cover|og (1-faza qoidasi).
- * FAQAT Instagram va Threads (`MEDIA_PROVIDERS`): `images` (karusel; `source` content, `items`, `layout: carousel`) va `video` (Instagram: Reel; Threads: video post; `items` — bitta video). Boshqalarda "hali qo'llanmaydi".
+ * FAQAT Instagram, Threads va X (`MEDIA_PROVIDERS`): `images` (karusel; `source` content, `items`, `layout: carousel`) va `video` (Instagram: Reel; Threads: video post; `items` — bitta video). Boshqalarda "hali qo'llanmaydi".
  */
 export function unsupportedMediaMessage(provider: ProviderId, o: DistributionOptions): string | null {
   const m = o.media;

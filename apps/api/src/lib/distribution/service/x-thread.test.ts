@@ -179,7 +179,7 @@ describe("X thread: partial failure and resume", () => {
     expect(row.threadIds).toEqual(["tw-1", "tw-2", "tw-3"]);
   });
 
-  it("failure at part 1 (nothing posted yet): the uploaded media id is kept for the retry", async () => {
+  it("failure at part 1 with a permanent 4xx (nothing posted yet): the media id is dropped, the retry uploads again", async () => {
     const post = await svc.fx.insertPost();
     await svc.fx.insertAccount("x", now());
     let failAt: number | null = 1;
@@ -188,13 +188,13 @@ describe("X thread: partial failure and resume", () => {
     expect(await svc.runner.runDistribution(d.id)).toBe("failed");
     const row = await rowOf(d.id);
     expect(row.threadIds).toBeNull();
-    expect(row.partial).toEqual({ mediaId: "media-1" });
+    expect(row.partial).toBeNull();
     failAt = null;
     mock.calls.length = 0;
     await svc.actions.retry(A(), d.id);
     expect(await svc.runner.runDistribution(d.id)).toBe("sent");
-    expect(mock.calls.filter((c) => pathOf(c) === "/2/media/upload")).toHaveLength(0);
-    expect(bodyOf(tweetPosts()[0]!).media).toEqual({ media_ids: ["media-1"] });
+    expect(mock.calls.filter((c) => pathOf(c) === "/2/media/upload")).toHaveLength(1);
+    expect(bodyOf(tweetPosts()[0]!).media?.media_ids).toHaveLength(1);
   });
 
   it("rate limit at part 2 -> automatic retry later resumes from part 2", async () => {

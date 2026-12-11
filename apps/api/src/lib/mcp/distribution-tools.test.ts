@@ -652,7 +652,10 @@ describe("variants: presets, choices, options", () => {
     const dry = await ok("send_distribution", { post_id: post.id, channel: "x", expected_updated_at: post.updatedAt.toISOString(), preset_key: "thread", dry_run: true });
     expect(dry.threadPartCount).toBeGreaterThanOrEqual(2);
     const bad = await fails("send_distribution", { post_id: post.id, channel: "x", expected_updated_at: post.updatedAt.toISOString(), options: { media: { kind: "video" } } }, "unprocessable");
-    expect(JSON.stringify(bad)).toMatch(/hali qo'llanmaydi/);
+    expect(JSON.stringify(bad)).toMatch(/asosiy video kerak/);
+    const li = await ready("linkedin");
+    const badLinkedin = await fails("send_distribution", { post_id: li.id, channel: "linkedin", expected_updated_at: li.updatedAt.toISOString(), options: { media: { kind: "video" } } }, "unprocessable");
+    expect(JSON.stringify(badLinkedin)).toMatch(/hali qo'llanmaydi/);
     const sent = await ok("send_distribution", { post_id: post.id, channel: "x", expected_updated_at: post.updatedAt.toISOString(), options: { link: { include: false } } });
     expect(sent.distribution).toMatchObject({ status: "scheduled", options: expect.objectContaining({ link: { include: false, placement: "text" } }) });
     expect(mock.calls).toHaveLength(0);
@@ -682,8 +685,13 @@ describe("variants: presets, choices, options", () => {
       expect(picked.media.items.map((i: Json) => i.url)).toEqual([`${HOST}/b.jpg`, `${HOST}/cover.jpg`]);
       const reel = await ok("preview_distribution", { post_id: post.id, channel: "instagram", preset_key: "reel" });
       expect(reel.media).toMatchObject({ kind: "video", video: { url: VIDEO.url, width: 1080, height: 1920, seconds: 30 } });
-      // Not Instagram: no media block.
-      expect((await ok("preview_distribution", { post_id: post.id, channel: "x" })).media).toBeUndefined();
+      // LinkedIn: no media block. X (4-faza): media block with the post's images/video like Threads.
+      expect((await ok("preview_distribution", { post_id: post.id, channel: "linkedin" })).media).toBeUndefined();
+      const xImages = await ok("preview_distribution", { post_id: post.id, channel: "x", preset_key: "images" });
+      expect(xImages.media).toMatchObject({ kind: "images", layout: "carousel" });
+      expect(xImages.media.items.length).toBeGreaterThanOrEqual(2);
+      expect(xImages.media.items.length).toBeLessThanOrEqual(4);
+      expect(xImages.media.available.length).toBeGreaterThan(0);
       expect(await db.select().from(s.distributions)).toHaveLength(0);
       expect(mock.calls).toHaveLength(0);
     });
@@ -711,10 +719,15 @@ describe("variants: presets, choices, options", () => {
       expect(chain.xThread).toBeUndefined();
       const presets = await ok("list_distribution_presets", { post_id: post.id, channel: "threads" });
       expect(presets.presets.map((p: Json) => p.key)).toEqual(expect.arrayContaining(["short-link", "medium-image", "long", "carousel", "video", "chain"]));
-      // X keeps its own block and gets no media/threadsParts.
+      // X keeps its own block (media like Threads, but no threadsParts/topicTag).
       const x = await ok("preview_distribution", { post_id: post.id, channel: "x" });
-      expect(x.media).toBeUndefined();
+      expect(x.media).toMatchObject({ kind: "image" });
       expect(x.threadsParts).toBeUndefined();
+      const xVideo = await ok("preview_distribution", { post_id: post.id, channel: "x", preset_key: "video" });
+      expect(xVideo.media).toMatchObject({ kind: "video" });
+      const xReply = await ok("preview_distribution", { post_id: post.id, channel: "x", options: { link: { include: true, placement: "reply" } } });
+      expect(xReply.linkReply.text).toMatch(/^To'liq maqola: https:\/\//);
+      expect(xReply.text).not.toContain("https://");
       expect(await db.select().from(s.distributions)).toHaveLength(0);
       expect(mock.calls).toHaveLength(0);
     });

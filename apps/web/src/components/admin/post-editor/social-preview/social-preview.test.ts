@@ -225,3 +225,32 @@ describe("Threads carousel, video and chain preview", () => {
     expect(threadsPostsOf({ ...base, ...th, threadsParts: [] })).toMatchObject({ chain: false });
   });
 });
+
+describe("X images, video and link reply preview", () => {
+  const item = (n: number) => ({ url: `https://x.uz/${n}.jpg`, kind: "content" as const, width: 1000, height: 800, sizeBytes: 1, error: null });
+  const images = (n: number): DistributionMediaPreview => ({ kind: "images", layout: "carousel", items: Array.from({ length: n }, (_, i) => item(i + 1)), available: [], video: null });
+  const video: DistributionMediaPreview = { kind: "video", layout: "single", items: [], available: [], video: { url: "v", posterUrl: "https://x.uz/p.jpg", width: 1920, height: 1080, seconds: 75, sizeBytes: null } };
+  const x = { provider: "x", limit: 280, imageUrl: null } as const;
+
+  it("renders a 2-4 image grid on the first tweet, a video poster with the duration, or the single image", () => {
+    const four = render({ ...x, media: images(4) });
+    expect(four).toContain("social-x-images");
+    expect(four.match(/social-x-images-item/g)).toHaveLength(4);
+    expect(render({ ...x, media: images(2) }).match(/social-x-images-item/g)).toHaveLength(2);
+    const vid = render({ ...x, media: video });
+    expect(vid).toContain("social-x-video");
+    expect(vid).toContain("Video · 1:15");
+    expect(render({ ...x, imageUrl: "https://x.uz/c.jpg" })).toContain("social-x-image");
+  });
+
+  it("media goes on the first tweet of a thread only; link reply tweet is drawn after the main post/thread", () => {
+    const thread = { parts: [{ text: "Bir", weight: 3, over: false }, { text: "Ikki", weight: 4, over: false }], count: 2, numbered: false, tooMany: false, maxParts: 15 } as unknown as SocialPreviewModel["thread"];
+    const html = render({ ...x, media: images(3), thread, xLinkReply: "To'liq maqola: https://blog.example.test/a" });
+    expect(html.match(/social-x-images"/g)).toHaveLength(1);
+    expect(html).toContain("social-x-link-reply");
+    expect(html).toContain("To&#x27;liq maqola: https://blog.example.test/a");
+    expect(render({ ...x, media: images(2) })).not.toContain("social-x-link-reply");
+    const single = render({ ...x, xLinkReply: "To'liq maqola: https://blog.example.test/a" });
+    expect(single).toContain("social-x-link-reply");
+  });
+});

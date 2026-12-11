@@ -115,10 +115,10 @@ describe("step and partial on multi-step failures, and resume (item 5)", () => {
   it("X: media uploaded, tweet failed => step publish + partial.mediaId; resume skips the upload", async () => {
     const p = createXProvider();
     const m = mockFetch([() => json({ data: { id: "MEDIA7" } }), () => json({ title: "boom" }, { status: 503 })]);
-    const e = await p.publish({ deps: makeDeps(m.fetch), account: acct("x") }, { post: POST_FIXTURE, text: "t", image }).then(() => null, (x: unknown) => x as { kind: string; step: string; partial: { mediaId: string } });
+    const e = await p.publish({ deps: makeDeps(m.fetch), account: acct("x") }, { post: POST_FIXTURE, text: "t", image }).then(() => null, (x: unknown) => x as { kind: string; step: string; partial: { mediaId: string; childrenCreatedAt?: string } });
     expect(e).toMatchObject({ kind: "outcome_unknown", step: "publish", partial: { mediaId: "MEDIA7" } });
     const r = mockFetch([() => json({ data: { id: "TW1" } }, { status: 201 })]);
-    await p.publish({ deps: makeDeps(r.fetch), account: acct("x") }, { post: POST_FIXTURE, text: "t", image, resume: { mediaId: "MEDIA7" } });
+    await p.publish({ deps: makeDeps(r.fetch), account: acct("x") }, { post: POST_FIXTURE, text: "t", image, resume: { mediaId: "MEDIA7", childrenCreatedAt: e?.partial.childrenCreatedAt } });
     expect(r.calls).toHaveLength(1);
     expect(bodyJson(r.calls[0]!)).toEqual({ text: "t", media: { media_ids: ["MEDIA7"] } });
   });

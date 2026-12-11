@@ -13,6 +13,7 @@ import {
   carouselBounds,
   threadsLength,
   threadsPublishParts,
+  xPublishParts,
   type ChannelCheck,
   type DistributionImageChoice,
   type DistributionLinkMode,
@@ -30,10 +31,12 @@ import { HostClient, asRecord, str } from "../http.js";
 import { X_PRICE_POST_USD, X_PRICE_POST_WITH_URL_USD } from "../providers/x.js";
 import { GITHUB_HOSTS, contentsUrl, githubHeaders, renderReadmeList } from "../providers/github.js";
 import { truncateTo } from "../text.js";
-import type { DistributionProvider, ImageMeta, PreflightCarouselItem, PreflightInput, PreflightMedia, ProviderId, PublishMedia } from "../types.js";
+import { Mp4ProbeError, probeMp4 } from "../../media/mp4-probe.js";
+import { ownMediaKey } from "../../media/own-url.js";
+import type { DistributionProvider, ImageInput, ImageMeta, PreflightCarouselItem, PreflightInput, PreflightMedia, ProviderId, PublishMedia, VideoByteSource } from "../types.js";
 import { config } from "../../../config.js";
 import { validateImageSubset } from "../../../telegram/channel-versions.js";
-import { headStored } from "../../media/store.js";
+import { headStored, readStoredRange } from "../../media/store.js";
 import { accountSecretsUnreadable, getActiveAccount, toConnected, type AccountRow } from "./accounts.js";
 import { getChoice, getChosenVersion } from "./choices.js";
 import { capabilitiesDto, channelFor } from "./channels.js";
@@ -108,6 +111,11 @@ export interface ResolvedPlan {
   topicTag: string | null;
   /** Yuborish uchun tayyor karusel/Reel (faqat `forSend`da to'liq URL'lar bilan; aks holda ko'rish uchun joy tutuvchilar). */
   publishMedia: PublishMedia | undefined;
+  /** Faqat X: yuklanadigan rasmlar (2-4, JPEG baytlari) yoki video (saqlashdan bo'laklab o'qiladigan manba). */
+  xImages: ImageInput[] | undefined;
+  xVideo: VideoByteSource | undefined;
+  /** Faqat X: havola alohida javob tvitida (`link.placement = reply`) — `xPublishParts` oxirgi bo'lagi. */
+  xLinkReply: string | null;
   checks: ChannelCheck[];
   errorCount: number;
   warnCount: number;
@@ -310,11 +318,15 @@ export async function resolvePlan(postId: string, providerId: ProviderId, opts: 
   let preflightMedia: PreflightMedia | undefined;
   let publishMedia: PublishMedia | undefined;
   let mediaItems: DistributionMediaItemPreview[] = [];
+  let xImages: ImageInput[] | undefined;
+  let xVideo: VideoByteSource | undefined;
   if (multiMedia && options) {
     const m = await prepareMultiMedia(providerId, postId, post, options, { forSend: opts.forSend === true, cache: opts.cache });
     checks.push(...m.checks);
     preflightMedia = m.preflight;
     mediaItems = m.items;
+    xImages = m.xImages;
+    xVideo = m.xVideo;
     if (m.preflight?.kind === "carousel") publishMedia = { kind: "carousel", items: m.preflight.items.map((i) => ({ imageUrl: i.imageUrl, ...(i.alt ? { alt: i.alt } : {}) })) };
     else if (m.preflight?.kind === "reel") publishMedia = { kind: "reel", videoUrl: m.preflight.videoUrl, ...(m.preflight.cover ? { coverUrl: m.preflight.cover.imageUrl } : {}), shareToFeed: true };
     else if (m.preflight?.kind === "video") publishMedia = { kind: "video", videoUrl: m.preflight.videoUrl };
@@ -345,6 +357,8 @@ export async function resolvePlan(postId: string, providerId: ProviderId, opts: 
       checks.push(check({ id: "dist.scope.replies", group: "config", status: "error", title: "Javob yozish ruxsati", message: "Threads: javob yozish ruxsati yo'q — akkauntni qayta ulang" }));
     }
   }
+  // X: havola `reply` bo'lsa matn oxiriga alohida javob tviti qo'shiladi (`xPublishParts`); u zanjir sanog'iga kiradi.
+  const xLinkReply = providerId === "x" && options && text.trim() ? (xPublishParts(text, options, post.url).linkReply ? `To'liq maqola: ${post.url.trim()}` : null) : null;
   const input: PreflightInput = {
     post: toDistributionPost(post),
     ...(isGithub ? {} : { text }),
@@ -355,7 +369,7 @@ export async function resolvePlan(postId: string, providerId: ProviderId, opts: 
     ...(preflightMedia ? { media: preflightMedia } : {}),
     ...(threadsParts ? { threadsParts: threadsParts.map((p) => ({ text: p.text, linkAttachment: p.linkAttachment })) } : {}),
     ...(providerId === "threads" ? { topicTag } : {}),
-    ...(replyLinkPart ? { replyLinkPart } : {}),
+    ...(replyLinkPart || xLinkReply ? { replyLinkPart: true } : {}),
     ...(currentReadme !== undefined ? { currentReadme } : {}),
   };
   // Karusel/Reelda bitta rasm yo'q: provayderning "Rasm majburiy" (media.required) tekshiruvi bu rejimga tegishli emas.
@@ -363,7 +377,7 @@ export async function resolvePlan(postId: string, providerId: ProviderId, opts: 
   // uning media tekshiruvlari ("rasm OMMAVIY https URL'da bo'lishi shart" kabi) chalg'itadi — tashlanadi.
   const notForMultiMedia = (c: ChannelCheck) => multiMedia && (c.id === "media.required" || (!preflightMedia && c.group === "media"));
   checks.push(...provider.preflight(input).filter((c) => !notForMultiMedia(c)));
-  if (providerId === "x" && options && !text.includes(post.url)) {
+  if (providerId === "x" && options && !text.includes(post.url) && !xLinkReply) {
     checks.push(check({ id: "config.cost.nolink", group: "config", status: "ok", title: "Narx", message: `Havolasiz post arzon: $${X_PRICE_POST_USD.toFixed(3)} (URL'li post $${X_PRICE_POST_WITH_URL_USD.toFixed(3)}; narx sahifasi bo'yicha, UNVERIFIED)`, value: `$${X_PRICE_POST_USD.toFixed(3)}` }));
   }
   if (isGithub && latest.length > 0 && !latest.some((p) => p.url === post.url)) {
@@ -372,7 +386,7 @@ export async function resolvePlan(postId: string, providerId: ProviderId, opts: 
   const errorCount = checks.filter((c) => c.status === "error").length;
   const warnCount = checks.filter((c) => c.status === "warn").length;
   const media = isGithub ? null : await buildMediaPreview(post, options, imageChoice, image, mediaItems);
-  return { post, provider, providerId, row, account, text, defaultText, edited, imageChoice, linkMode, xThread, xThreadNumbering, options, presetKey: picked.presetKey, variantSource: picked.source, linkAttachment, image, imageUrl, media, multiMedia, threadsParts, topicTag, publishMedia, checks, errorCount, warnCount };
+  return { post, provider, providerId, row, account, text, defaultText, edited, imageChoice, linkMode, xThread, xThreadNumbering, options, presetKey: picked.presetKey, variantSource: picked.source, linkAttachment, image, imageUrl, media, multiMedia, threadsParts, topicTag, publishMedia, xImages, xVideo, xLinkReply, checks, errorCount, warnCount };
 }
 
 /** Joriy media sozlamasi: tanlangan elementlar, postdagi rasmlar va asosiy video xulosasi (oldindan ko'rish va MCP uchun). */
@@ -393,6 +407,9 @@ interface MultiMediaResult {
   checks: ChannelCheck[];
   preflight: PreflightMedia | undefined;
   items: DistributionMediaItemPreview[];
+  /** Faqat X: rasm baytlari / video manbasi (yuklash uchun). */
+  xImages?: ImageInput[];
+  xVideo?: VideoByteSource;
 }
 
 /** Karusel elementlari: aniq `items` (postdagi rasmlar yoki saytning OG rasmi) yoki avtomatik (postdagi birinchi rasmlar). */
@@ -410,7 +427,7 @@ function carouselSources(provider: ProviderId, post: LoadedPost, o: Distribution
  * Instagram: karusel birinchi rasm nisbatiga kesiladi, video — Reel (+ muqova). Threads: kesilmaydi, muqova yo'q, video — `{kind:"video"}`.
  */
 async function prepareMultiMedia(provider: ProviderId, postId: string, post: LoadedPost, o: DistributionOptions, ctx: { forSend: boolean; cache: PlanCache | undefined }): Promise<MultiMediaResult> {
-  const crop = provider === "threads" ? "none" : "first";
+  const crop = provider === "threads" || provider === "x" ? "none" : "first";
   const bounds = carouselBounds(provider);
   const checks: ChannelCheck[] = [];
   const urlFor = async (image: SocialImageOk, placeholder: string): Promise<string> => {
@@ -439,6 +456,7 @@ async function prepareMultiMedia(provider: ProviderId, postId: string, post: Loa
     const alts = new Map(post.availableImages.map((i) => [i.url, i.alt] as const));
     const items: DistributionMediaItemPreview[] = [];
     const ready: PreflightCarouselItem[] = [];
+    const xImages: ImageInput[] = [];
     for (let i = 0; i < sources.length; i++) {
       const src = sources[i]!;
       const res = prepared[i]!;
@@ -449,14 +467,16 @@ async function prepareMultiMedia(provider: ProviderId, postId: string, post: Loa
       }
       items.push({ url: src.url, kind: src.kind, width: res.width, height: res.height, sizeBytes: res.sizeBytes, error: null });
       const alt = alts.get(src.url);
-      ready.push({ imageUrl: await urlFor(res, String(i)), mime: res.mime, width: res.width, height: res.height, sizeBytes: res.sizeBytes, ...(alt ? { alt } : {}) });
+      // X: rasm baytlari to'g'ridan-to'g'ri yuklanadi — ommaviy URL kerak emas (saqlashga hech narsa yozilmaydi).
+      if (provider === "x") xImages.push({ bytes: res.buffer, mime: res.mime, width: res.width, height: res.height, sizeBytes: res.sizeBytes, ...(alt ? { alt: alt.slice(0, 400) } : {}) });
+      ready.push({ imageUrl: provider === "x" ? src.url : await urlFor(res, String(i)), mime: res.mime, width: res.width, height: res.height, sizeBytes: res.sizeBytes, ...(alt ? { alt } : {}) });
     }
-    return { checks, preflight: ready.length > 0 ? { kind: "carousel", items: ready } : undefined, items };
+    return { checks, preflight: ready.length > 0 ? { kind: "carousel", items: ready } : undefined, items, ...(provider === "x" && xImages.length === ready.length ? { xImages } : {}) };
   }
   // Video (Instagram: Reel; Threads: video post)
   const video = post.mainVideo;
   if (!video) {
-    checks.push(check({ id: "dist.media", group: "media", status: "error", title: provider === "threads" ? "Threads videosi" : "Reels videosi", message: `${provider === "threads" ? "Threads video posti" : "Reels"} uchun postda asosiy video kerak (post muqovasi o'rniga biriktirilgan video)` }));
+    checks.push(check({ id: "dist.media", group: "media", status: "error", title: provider === "threads" ? "Threads videosi" : provider === "x" ? "X videosi" : "Reels videosi", message: `${provider === "threads" ? "Threads video posti" : provider === "x" ? "X video posti" : "Reels"} uchun postda asosiy video kerak (post muqovasi o'rniga biriktirilgan video)` }));
     return { checks, preflight: undefined, items: [] };
   }
   let cover: PreflightCarouselItem | undefined;
@@ -472,6 +492,7 @@ async function prepareMultiMedia(provider: ProviderId, postId: string, post: Loa
     if (res.ok) cover = { imageUrl: await urlFor(res, "cover"), mime: res.mime, width: res.width, height: res.height, sizeBytes: res.sizeBytes };
     else checks.push(check({ id: "dist.media.cover", group: "media", status: "warn", title: "Reels muqovasi", message: `Muqova tayyorlab bo'lmadi (${res.error}) — Instagram birinchi kadrni oladi` }));
   }
+  if (provider === "x") return prepareXVideo(video, checks);
   const stored = video.key ? await headStored(video.key).catch(() => null) : null;
   const sizeBytes = stored?.size ?? null;
   const items: DistributionMediaItemPreview[] = [{ url: video.url, kind: "video", width: video.width, height: video.height, sizeBytes, error: null }];
@@ -480,6 +501,40 @@ async function prepareMultiMedia(provider: ProviderId, postId: string, post: Loa
     checks,
     preflight: { kind: "reel", videoUrl: video.url, seconds: video.seconds, width: video.width, height: video.height, sizeBytes, mime: video.mime, ...(cover ? { cover } : {}), shareToFeed: true },
     items,
+  };
+}
+
+/**
+ * X video: baytlar BIZDAN yuklanadi (R2'dan `Range` bilan bo'laklab o'qiladi). Kalit: yuklangan video (`key`) yoki `render` videosi uchun URL'dan.
+ * Kodek: yuklangan video H.264/AAC ekani yuklash paytida tekshirilgan; `render` videosi uchun MP4 sarlavhasi o'qiladi (`probeMp4`: faqat `moov`, butun fayl emas).
+ * Aniqlab bo'lmasa — ogohlantirish (xato emas).
+ */
+async function prepareXVideo(video: NonNullable<LoadedPost["mainVideo"]>, checks: ChannelCheck[]): Promise<MultiMediaResult> {
+  const key = video.key ?? (await ownMediaKey(video.url));
+  const stored = key ? await headStored(key).catch(() => null) : null;
+  const items: DistributionMediaItemPreview[] = [{ url: video.url, kind: "video", width: video.width, height: video.height, sizeBytes: stored?.size ?? null, error: null }];
+  if (!key || !stored || stored.size <= 0) {
+    checks.push(check({ id: "dist.media", group: "media", status: "error", title: "X videosi", message: "X video yuklashi uchun fayl blogning o'z saqlashida o'qilishi kerak — video topilmadi yoki o'qib bo'lmadi" }));
+    return { checks, preflight: undefined, items };
+  }
+  let codec: { video: string | null; audio: string | null; problem?: string } = { video: null, audio: null };
+  if (video.source === "upload" && video.key) {
+    codec = { video: "avc1", audio: "mp4a" }; // yuklash paytida `probeMp4` H.264/AAC ni majburlagan
+  } else {
+    try {
+      const info = await probeMp4((offset, length) => readStoredRange(key, offset, length), stored.size);
+      codec = { video: info.videoCodec, audio: info.audioCodec };
+    } catch (e) {
+      if (e instanceof Mp4ProbeError && (e.code === "unsupported_video_codec" || e.code === "unsupported_audio_codec")) codec = { video: null, audio: null, problem: e.message };
+      // boshqa sabab: kodek aniqlanmadi — ogohlantirish (preflight)
+    }
+  }
+  const source: VideoByteSource = { id: key, sizeBytes: stored.size, mime: "video/mp4", read: (offset, length) => readStoredRange(key, offset, length) };
+  return {
+    checks,
+    preflight: { kind: "video", videoUrl: video.url, seconds: video.seconds, width: video.width, height: video.height, sizeBytes: stored.size, mime: video.mime, codec },
+    items,
+    xVideo: source,
   };
 }
 
@@ -521,6 +576,7 @@ export async function buildPreview(postId: string, providerId: ProviderId, opts:
     xThreadNumbering: plan.xThreadNumbering,
     threadParts: plan.xThread ? splitXThread(plan.text, { numbering: plan.xThreadNumbering }).parts : null,
     threadMaxParts: plan.xThread ? X_THREAD_MAX_PARTS : null,
+    ...(providerId === "x" ? { xLinkReply: plan.xLinkReply } : {}),
     ...(providerId === "threads" ? { threadsParts: plan.threadsParts, topicTag: plan.topicTag } : {}),
     checks: plan.checks,
     canSend: plan.errorCount === 0,
