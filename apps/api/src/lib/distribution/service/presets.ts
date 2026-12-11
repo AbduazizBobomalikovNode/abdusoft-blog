@@ -49,6 +49,7 @@ export async function listPresetPreviews(postId: string, provider: ProviderId): 
       limit: caps.textMax,
       unit: caps.textUnit,
       threadParts: plan.xThread ? splitXThread(plan.text, { numbering: plan.xThreadNumbering }).parts : null,
+      ...(provider === "threads" ? { threadsParts: plan.threadsParts, topicTag: plan.topicTag } : {}),
       linkPlacement: effectiveLinkPlacement(provider, options),
       hashtagCount: (plan.text.match(/(^|\s)#[\p{L}\p{N}_]+/gu) ?? []).length,
       checks: plan.checks,

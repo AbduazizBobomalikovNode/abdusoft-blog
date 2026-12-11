@@ -17,13 +17,16 @@ import type { ProviderId } from "../types.js";
  * Variant sozlamalarini (`options`/`presetKey`) tekshirish va yozish uchun maydonlarga aylantirish. Sof funksiyalar (DB yo'q).
  */
 
+/** Karusel/video (`images`/`video`) qo'llanadigan provayderlar. */
+export const MEDIA_PROVIDERS: ReadonlySet<ProviderId> = new Set<ProviderId>(["instagram", "threads"]);
+
 /**
  * Media cheklovi (provayderga bog'liq). Hamma provayderda: `media.kind` none|image va `source` auto|cover|og (1-faza qoidasi).
- * FAQAT Instagram: `images` (karusel; `source` content, `items`, `layout: carousel`) va `video` (Reel; `items` — bitta video). Boshqalarda "hali qo'llanmaydi".
+ * FAQAT Instagram va Threads (`MEDIA_PROVIDERS`): `images` (karusel; `source` content, `items`, `layout: carousel`) va `video` (Instagram: Reel; Threads: video post; `items` — bitta video). Boshqalarda "hali qo'llanmaydi".
  */
 export function unsupportedMediaMessage(provider: ProviderId, o: DistributionOptions): string | null {
   const m = o.media;
-  if (provider === "instagram" && (m.kind === "images" || m.kind === "video")) return null;
+  if (MEDIA_PROVIDERS.has(provider) && (m.kind === "images" || m.kind === "video")) return null;
   if (m.kind === "images" || m.kind === "video") return `media.kind «${m.kind}» hali qo'llanmaydi (2-faza)`;
   if (m.source === "content") return "media.source «content» hali qo'llanmaydi (2-faza)";
   if (m.items !== undefined && m.items.length > 0) return "media.items hali qo'llanmaydi (2-faza)";

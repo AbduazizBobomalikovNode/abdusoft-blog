@@ -64,4 +64,49 @@ describe("OptionsFields", () => {
     const html = renderToStaticMarkup(createElement(OptionsFields, { ...props, media: media(), options: withMedia({ kind: "video", source: "auto", layout: "single" }) }));
     expect(html).toContain("dist-opt-reel-missing");
   });
+
+  const tOpts = (o: Partial<DistributionOptions> = {}): DistributionOptions => ({ ...defaultDistributionOptions("threads"), ...o });
+  const tProps = { ...props, provider: "threads" as const, options: tOpts() };
+
+  it("Threads: 'Mavzu tegi' toggle instead of the hashtag slider; media selector labels video 'Video'", () => {
+    const html = renderToStaticMarkup(createElement(OptionsFields, { ...tProps, media: media({ video }) }));
+    expect(html).toContain("dist-opt-topic-tag-toggle");
+    expect(html).toContain("Mavzu tegi");
+    expect(html).toContain("birinchi tegi");
+    expect(html).not.toContain("dist-opt-hashtags");
+    expect(html).toContain("dist-opt-media");
+    expect(html).toContain(">Video<");
+    expect(html).not.toContain("Video (Reel)");
+  });
+
+  it("Threads: chain toggle uses 'post' wording; numbering appears when enabled; X keeps 'tvit'", () => {
+    const off = renderToStaticMarkup(createElement(OptionsFields, { ...tProps, threadMaxParts: 10 }));
+    expect(off).toContain("dist-threads-chain-toggle");
+    expect(off).toContain("javob postlariga");
+    expect(off).toContain("ko&#x27;pi bilan 10 ta");
+    expect(off).not.toContain("dist-threads-chain-numbering");
+    const on = renderToStaticMarkup(createElement(OptionsFields, { ...tProps, options: tOpts({ thread: { enabled: true, numbering: false } }) }));
+    expect(on).toContain("dist-threads-chain-numbering");
+    expect(on).toContain("har bir post oxiriga");
+    const x = renderToStaticMarkup(createElement(OptionsFields, { ...props, provider: "x", options: { ...defaultDistributionOptions("x"), thread: { enabled: true, numbering: false } } }));
+    expect(x).toContain("dist-x-thread-toggle");
+    expect(x).toContain("javob tvitlariga");
+    expect(x).toContain("har bir tvit oxiriga");
+  });
+
+  it("Threads: reply placement is labelled 'Javob postida' and explained", () => {
+    const html = renderToStaticMarkup(createElement(OptionsFields, { ...tProps, options: tOpts({ link: { include: true, placement: "reply" } }) }));
+    expect(html).toContain("Javob postida");
+    expect(html).toContain("dist-opt-reply-note");
+  });
+
+  it("Threads carousel uses Threads bounds (picker min 2) and the video note says it is not cropped", () => {
+    const c = renderToStaticMarkup(createElement(OptionsFields, { ...tProps, media: media(), options: tOpts({ media: { kind: "images", source: "auto", layout: "carousel", items: [{ url: imgs[1]!.url, kind: "content" }] } }) }));
+    expect(c).toContain("dist-opt-carousel");
+    expect(c).toContain("Karusel uchun kamida 2 ta rasm tanlang");
+    const v = renderToStaticMarkup(createElement(OptionsFields, { ...tProps, media: media({ video }), options: tOpts({ media: { kind: "video", source: "auto", layout: "single" } }) }));
+    expect(v).toContain("0:42");
+    expect(v).not.toContain("dist-opt-reel-aspect");
+    expect(v).toContain("kesilmaydi");
+  });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DISTRIBUTION_STATUS_LABELS, splitXThread, type DistributionAccountDto, type DistributionItemDto } from "@blog/shared";
+import { DISTRIBUTION_STATUS_LABELS, splitThreadsChain, splitXThread, type DistributionAccountDto, type DistributionItemDto } from "@blog/shared";
 import { counterDetail, counterView, threadCounterView, groupChecks, isFutureEnough, isHttpsUrl, itemActions, localInputToIso, minScheduleInput, own, purgeDistributionWarning, statusPill, textForSave, tokenLine, trashedItemActions, trashedVisibleItems } from "./distribution-ui";
 
 const item = (over: Partial<DistributionItemDto> = {}): DistributionItemDto => ({
@@ -163,6 +163,12 @@ describe("threadCounterView", () => {
   });
   it("empty text -> 0 ta tvit", () => {
     expect(threadCounterView(splitXThread(""))).toMatchObject({ label: "0 ta tvit" });
+  });
+  it("Threads chain counts 'post' against 500", () => {
+    expect(threadCounterView(splitThreadsChain("Birinchi\n---\nIkkinchi"), "threads")).toMatchObject({ level: "ok", label: "2 ta post · eng uzuni 8/500" });
+    expect(threadCounterView(splitThreadsChain(""), "threads")).toMatchObject({ label: "0 ta post" });
+    const text = Array.from({ length: 11 }, (_, i) => `t${i}`).join("\n---\n");
+    expect(threadCounterView(splitThreadsChain(text), "threads")).toMatchObject({ level: "over", label: "11 ta post (ko'pi bilan 10)" });
   });
 });
 

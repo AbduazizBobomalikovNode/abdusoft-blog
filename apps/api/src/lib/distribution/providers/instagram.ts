@@ -1,11 +1,10 @@
-import { createHash } from "node:crypto";
 import type { ChannelCheck } from "@blog/shared";
 import { DistributionError, notSupported, type PartialRefs, type PublishStep } from "../errors.js";
 import { asRecord, HostClient, str, type ProviderDeps } from "../http.js";
 import { assertPublicHttpsUrl, check, fmtBytes, isPublicHttpsUrl, textCheck } from "../checks.js";
 import { codePointLength, findUrls, fitParts, normalizeUzbekApostrophes, toHashtags } from "../text.js";
 import { DAY_MS, getTokenStatus, type TokenPolicy } from "../token-status.js";
-import { DEFAULT_POLL_SCHEDULE_MS, graphRefine, pollContainer, REEL_POLL_SCHEDULE_MS, toGraphForm, type ContainerState } from "./graph.js";
+import { contentKeyOf, DEFAULT_POLL_SCHEDULE_MS, GRAPH_ID_RE, graphRefine, isGraphId, MEDIA_POLL_SCHEDULE_MS, pollContainer, resumeIsUsable, toGraphForm, type ContainerState } from "./graph.js";
 import type {
   AuthorizationUrlInput,
   ConnectedAccount,
@@ -53,30 +52,8 @@ export const INSTAGRAM_REASON = {
   multipleAccounts: "multiple_instagram_accounts",
 } as const;
 
-/** Meta id'lari URL yo'liga qo'yiladi: faqat raqamlar, chegaralangan uzunlik (yo'l/so'rov belgilari kirib kelmasin). */
-export const GRAPH_ID_RE = /^\d{1,32}$/;
-/** Konteyner/child'lar Meta'da 24 soat saqlanadi; shundan biroz oldin ularga ishonmaymiz. */
-const RESUME_MAX_AGE_MS = 23 * 60 * 60 * 1000;
-
-/** Chop etiladigan kontent barmoq izi: media turi + tartibli URL'lar + alt + yakuniy caption + (Reel) muqova/share_to_feed. */
-export function contentKeyOf(input: PublishInput): string {
-  const m = input.media;
-  const material =
-    m?.kind === "carousel"
-      ? { k: "carousel", items: m.items.map((i) => [i.imageUrl, i.alt ?? ""]), text: input.text }
-      : m?.kind === "reel"
-        ? { k: "reel", video: m.videoUrl, cover: m.coverUrl ?? null, feed: m.shareToFeed, text: input.text }
-        : { k: "image", url: input.imageUrl ?? null, alt: input.image?.alt ?? "", text: input.text };
-  return createHash("sha256").update(JSON.stringify(material)).digest("hex").slice(0, 32);
-}
-
-function resumeIsUsable(resume: PartialRefs, key: string, now: Date): boolean {
-  if (resume.contentKey !== key) return false; // kalitsiz (eski) yozuv ham tashlanadi: eski kontent chiqib ketishidan xavfsizroq
-  const born = Date.parse(resume.containerCreatedAt ?? resume.childrenCreatedAt ?? "");
-  return !(Number.isFinite(born) && now.getTime() - born > RESUME_MAX_AGE_MS);
-}
-
-export const isGraphId = (v: unknown): v is string => typeof v === "string" && GRAPH_ID_RE.test(v);
+// Umumiy yordamchilar (`contentKeyOf`, `resumeIsUsable`, `isGraphId`, `GRAPH_ID_RE`) `graph.ts` da; eski importlar uchun qayta eksport.
+export { contentKeyOf, GRAPH_ID_RE, isGraphId };
 /** Caption <= 2200 belgi, <= 20 @mention (media reference). Sanash birligi UNVERIFIED -> code point. */
 export const INSTAGRAM_CAPTION_MAX = 2200;
 /**
@@ -175,6 +152,7 @@ function mediaChecks(media: PreflightMedia): ChannelCheck[] {
     imageChecks(media.items, "Karusel rasmi", "media.item");
     return out;
   }
+  if (media.kind === "video") return out; // umumiy video (Threads) — Instagram'ga kelmaydi
   const urlOk = isPublicHttpsUrl(media.videoUrl);
   out.push(check({ id: "media.url", group: "media", status: urlOk ? "ok" : "error", title: "Video URL", message: urlOk ? "Ommaviy https URL" : "Video URL ommaviy https bo'lishi shart (Instagram videoni o'zi yuklab oladi)", value: media.videoUrl }));
   out.push(check({ id: "media.format", group: "media", status: media.mime === "video/mp4" ? "ok" : "error", title: "Video formati", message: media.mime === "video/mp4" ? "MP4" : "Reels uchun video MP4 (video/mp4) bo'lishi kerak", value: media.mime, limit: "video/mp4" }));
@@ -193,7 +171,7 @@ function mediaChecks(media: PreflightMedia): ChannelCheck[] {
 
 export function createInstagramProvider(options: InstagramOptions = {}): DistributionProvider {
   const schedule = options.pollScheduleMs ?? DEFAULT_POLL_SCHEDULE_MS;
-  const reelSchedule = options.reelPollScheduleMs ?? REEL_POLL_SCHEDULE_MS;
+  const reelSchedule = options.reelPollScheduleMs ?? MEDIA_POLL_SCHEDULE_MS;
   const version = options.graphVersion && GRAPH_VERSION_RE.test(options.graphVersion) ? options.graphVersion : INSTAGRAM_DEFAULT_GRAPH_VERSION;
   const sendRedirectUri = options.exchangeRedirectUri ?? true;
   const graphUrl = (path: string, query?: Record<string, string>) => instagramUrl(path, query, version);

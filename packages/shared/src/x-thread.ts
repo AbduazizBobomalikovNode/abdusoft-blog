@@ -1,7 +1,7 @@
-import { findUrls, graphemes, xWeightedLength } from "./distribution.js";
+import { findUrls, graphemes, threadsLength, xWeightedLength } from "./distribution.js";
 
 /**
- * X "zanjir" (thread): bitta matnni ketma-ket javob tvitlariga bo'ladi. Sof funksiya — web ko'rinishi va API yuborishi
+ * X va Threads "zanjir" (thread): bitta matnni ketma-ket javob postlariga bo'ladi (umumiy yadro `splitSocialThread`; X uchun `splitXThread`, Threads uchun `splitThreadsChain`). Sof funksiya — web ko'rinishi va API yuborishi
  * AYNAN bir xil bo'laklarni oladi (yuborishda matn rejalashtirish paytida muzlatiladi, bo'laklar undan qayta hisoblanadi).
  *
  * Qoidalar:
@@ -15,6 +15,9 @@ import { findUrls, graphemes, xWeightedLength } from "./distribution.js";
 export const X_THREAD_MAX_PARTS = 15;
 export const X_THREAD_SEPARATOR = "---";
 export const X_TWEET_LIMIT = 280;
+/** Threads zanjiri: bitta post 500 birlik (emoji UTF-8 bayt, `threadsLength`), zanjirda ko'pi bilan 10 post (2026-12-09 qaror). */
+export const THREADS_POST_LIMIT = 500;
+export const THREADS_CHAIN_MAX_PARTS = 10;
 
 const SEPARATOR_LINE_RE = /^[ \t]*---[ \t]*$/;
 const SENTENCE_END_RE = /[.!?…]["'»”’)\]]*$/u;
@@ -44,6 +47,16 @@ export interface XThreadOptions {
   limit?: number;
 }
 
+/** Umumiy yadro sozlamalari: provayderning o'z o'lchovi (`measure`), bo'lak chegarasi va bo'laklar soni chegarasi majburiy. */
+export interface SocialThreadOptions {
+  measure: (text: string) => number;
+  limit: number;
+  maxParts: number;
+  numbering?: boolean;
+}
+
+type Measure = (text: string) => number;
+
 /** Matnni ajratgich satrlari bo'yicha bo'laklaydi (trim qilingan, bo'shlari tashlangan). */
 export function splitThreadSegments(text: string): string[] {
   const out: string[] = [];
@@ -67,7 +80,7 @@ export function hasThreadSeparator(text: string): boolean {
 }
 
 /** Bitta so'zni (URL'siz sig'maydigan) grafema chegarasida bo'ladi; URL ichida kesilmaydi. */
-function hardSplit(word: string, budget: number): { head: string; rest: string } {
+function hardSplit(word: string, budget: number, measure: Measure): { head: string; rest: string } {
   const urls = findUrls(word);
   const gs = graphemes(word);
   let offset = 0;
@@ -76,7 +89,7 @@ function hardSplit(word: string, budget: number): { head: string; rest: string }
   for (const g of gs) {
     const end = offset + g.length;
     const insideUrl = urls.some((u) => offset > u.start && offset < u.end);
-    if (!insideUrl && offset > 0 && xWeightedLength(head + g) > budget) break;
+    if (!insideUrl && offset > 0 && measure(head + g) > budget) break;
     head += g;
     headEnd = end;
     offset = end;
@@ -88,8 +101,8 @@ function hardSplit(word: string, budget: number): { head: string; rest: string }
   return { head: word.slice(0, headEnd), rest: word.slice(headEnd) };
 }
 
-function takeChunk(rest: string, budget: number): { chunk: string; remainder: string } {
-  if (xWeightedLength(rest) <= budget) return { chunk: rest, remainder: "" };
+function takeChunk(rest: string, budget: number, measure: Measure): { chunk: string; remainder: string } {
+  if (measure(rest) <= budget) return { chunk: rest, remainder: "" };
   interface Cand {
     end: number;
     sentence: boolean;
@@ -98,14 +111,14 @@ function takeChunk(rest: string, budget: number): { chunk: string; remainder: st
   const cands: Cand[] = [];
   for (const m of rest.matchAll(/\S+/gu)) {
     const end = m.index + m[0].length;
-    if (xWeightedLength(rest.slice(0, end)) > budget) break;
+    if (measure(rest.slice(0, end)) > budget) break;
     const after = /^\s*/u.exec(rest.slice(end))?.[0] ?? "";
     cands.push({ end, sentence: SENTENCE_END_RE.test(m[0]), paragraph: (after.match(/\n/g)?.length ?? 0) >= 2 });
   }
   const last = cands[cands.length - 1];
   if (!last) {
     const firstWord = /^\S+/u.exec(rest)?.[0] ?? rest;
-    const { head, rest: tail } = hardSplit(firstWord, budget);
+    const { head, rest: tail } = hardSplit(firstWord, budget, measure);
     return { chunk: head, remainder: (tail + rest.slice(firstWord.length)).trimStart() };
   }
   const minEnd = last.end * MIN_BREAK_RATIO;
@@ -113,12 +126,12 @@ function takeChunk(rest: string, budget: number): { chunk: string; remainder: st
   return { chunk: rest.slice(0, pick.end).trim(), remainder: rest.slice(pick.end).trimStart() };
 }
 
-function splitSegment(segment: string, budget: number): string[] {
+function splitSegment(segment: string, budget: number, measure: Measure): string[] {
   const out: string[] = [];
   let rest = segment.trim();
   // Ortiqcha uzun matn cheksiz aylanmasligi uchun qattiq chegara.
   for (let guard = 0; rest && guard < 2000; guard++) {
-    const { chunk, remainder } = takeChunk(rest, budget);
+    const { chunk, remainder } = takeChunk(rest, budget, measure);
     if (!chunk) break;
     out.push(chunk);
     rest = remainder;
@@ -128,35 +141,61 @@ function splitSegment(segment: string, budget: number): string[] {
 
 const digits = (n: number) => String(n).length;
 
-function build(texts: string[], limit: number, numbering: boolean, maxParts: number): XThreadSplit {
+/** " i/n" qo'shimchasining o'lchovi: eng uzun holat (i va n bir xil xonali) `measure` bilan o'lchanadi. */
+const suffixCost = (n: number, measure: Measure) => measure(` ${"9".repeat(digits(n))}/${"9".repeat(digits(n))}`);
+
+function build(texts: string[], limit: number, numbering: boolean, maxParts: number, measure: Measure): XThreadSplit {
   const n = texts.length;
   const numbered = numbering && n > 1;
   const parts: XThreadPart[] = texts.map((t, i) => {
     const text = numbered ? `${t} ${i + 1}/${n}` : t;
-    const weight = xWeightedLength(text);
+    const weight = measure(text);
     return { text, weight, over: weight > limit };
   });
   return { parts, count: n, numbered, maxParts, tooMany: n > maxParts, anyOver: parts.some((p) => p.over) };
 }
 
-export function splitXThread(text: string, opts: XThreadOptions = {}): XThreadSplit {
-  const limit = opts.limit ?? X_TWEET_LIMIT;
-  const maxParts = opts.maxParts ?? X_THREAD_MAX_PARTS;
+/**
+ * Umumiy zanjir bo'lagich (sof funksiya): `measure` — provayderning o'z uzunlik o'lchovi. `weight` maydoni shu o'lchovdagi birlik.
+ * Raqamlash qo'shimchasi (" i/n") ham `measure` bilan o'lchanadi.
+ */
+export function splitSocialThread(text: string, opts: SocialThreadOptions): XThreadSplit {
+  const { measure, limit, maxParts } = opts;
   const numbering = opts.numbering === true;
   const segments = splitThreadSegments(text);
-  if (segments.length === 0) return build([], limit, false, maxParts);
+  if (segments.length === 0) return build([], limit, false, maxParts, measure);
 
-  const plain = segments.flatMap((s) => splitSegment(s, limit));
-  if (!numbering || plain.length === 1) return build(plain, limit, false, maxParts);
+  const plain = segments.flatMap((s) => splitSegment(s, limit, measure));
+  if (!numbering || plain.length === 1) return build(plain, limit, false, maxParts, measure);
 
   // Raqamlash: " i/n" vazni bo'lak sonidan bog'liq, bo'lak soni esa byudjetdan — barqarorlashguncha takrorlanadi (eng yomon holat: i va n bir xil xona).
   let guess = Math.max(segments.length, 2);
   for (let i = 0; i < 6; i++) {
-    const budget = limit - (2 + 2 * digits(guess));
-    const texts = segments.flatMap((s) => splitSegment(s, budget));
-    if (digits(texts.length) <= digits(guess) && texts.length > 1) return build(texts, limit, true, maxParts);
-    if (texts.length <= 1) return build(texts, limit, false, maxParts);
+    const budget = limit - suffixCost(guess, measure);
+    const texts = segments.flatMap((s) => splitSegment(s, budget, measure));
+    if (digits(texts.length) <= digits(guess) && texts.length > 1) return build(texts, limit, true, maxParts, measure);
+    if (texts.length <= 1) return build(texts, limit, false, maxParts, measure);
     guess = texts.length;
   }
-  return build(segments.flatMap((s) => splitSegment(s, limit - (2 + 2 * digits(guess)))), limit, true, maxParts);
+  return build(segments.flatMap((s) => splitSegment(s, limit - suffixCost(guess, measure), measure)), limit, true, maxParts, measure);
+}
+
+/** X zanjiri: `splitSocialThread` ustiga yupqa o'ram (`xWeightedLength`, 280, 15 qism). */
+export function splitXThread(text: string, opts: XThreadOptions = {}): XThreadSplit {
+  return splitSocialThread(text, {
+    measure: xWeightedLength,
+    limit: opts.limit ?? X_TWEET_LIMIT,
+    maxParts: opts.maxParts ?? X_THREAD_MAX_PARTS,
+    numbering: opts.numbering === true,
+  });
+}
+
+/** Threads zanjiri: `threadsLength` (emoji UTF-8 bayt), 500 birlik, ko'pi bilan `THREADS_CHAIN_MAX_PARTS` (10) qism. URL bo'linmaydi. */
+export function splitThreadsChain(text: string, opts: { numbering?: boolean; maxParts?: number; limit?: number } = {}): XThreadSplit {
+  return splitSocialThread(text, {
+    measure: threadsLength,
+    limit: opts.limit ?? THREADS_POST_LIMIT,
+    maxParts: opts.maxParts ?? THREADS_CHAIN_MAX_PARTS,
+    numbering: opts.numbering === true,
+  });
 }

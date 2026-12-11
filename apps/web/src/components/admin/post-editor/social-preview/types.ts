@@ -1,4 +1,4 @@
-import type { DistributionLinkMode, DistributionMediaPreview, DistributionProviderId, XThreadSplit } from "@blog/shared";
+import type { DistributionLinkMode, DistributionMediaPreview, DistributionProviderId, ThreadsPartPreview, XThreadSplit } from "@blog/shared";
 
 /** Barcha preview kartalar uchun umumiy kirish: matn mahalliy (har tugma bosilishida), qolgani serverdan. */
 export interface SocialPreviewModel {
@@ -14,8 +14,12 @@ export interface SocialPreviewModel {
   /** Serverda tanlangan rasm (yo'q yoki xato bo'lsa `null`). */
   imageUrl: string | null;
   linkMode: DistributionLinkMode | null;
-  /** Faqat Instagram: karusel / Reel ma'lumotlari (serverdagi preview `media`). Yo'q yoki `none|image` bo'lsa — bitta rasm (`imageUrl`). */
+  /** Instagram va Threads: karusel / video ma'lumotlari (serverdagi preview `media`). Yo'q yoki `none|image` bo'lsa — bitta rasm (`imageUrl`). */
   media?: DistributionMediaPreview | null;
-  /** Faqat X zanjiri: `splitXThread` natijasi (API yuboradigan bo'laklarning aynan o'zi). Bor bo'lsa X kartasi tvitlar zanjirini chizadi. */
+  /** X zanjiri: `splitXThread` natijasi (API yuboradigan bo'laklarning aynan o'zi). Bor bo'lsa X kartasi tvitlar zanjirini chizadi. Threads'da: `splitThreadsChain` natijasi (faqat hisoblagich/ogohlantirish uchun; kartani `threadsParts` chizadi). */
   thread?: XThreadSplit | null;
+  /** Faqat Threads: yuboriladigan postlar (`threadsPublishParts`: zanjir bo'laklari + javobdagi havola) yoki serverdagi `threadsParts`. Bo'sh/yo'q — bitta post. */
+  threadsParts?: ThreadsPartPreview[] | null;
+  /** Faqat Threads: "Mavzu tegi" (`topic_tag`); yo'q/`null` — tegsiz. */
+  topicTag?: string | null;
 }

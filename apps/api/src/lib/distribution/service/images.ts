@@ -158,15 +158,17 @@ export interface CarouselSourceItem {
 }
 
 /**
- * Karusel rasmlari: HAMMASI birinchi (muvaffaqiyatli tayyorlangan) elementning chegaralangan (4:5..1.91:1) nisbatiga markazdan kesiladi
- * (Meta karuselni birinchi rasm bo'yicha kesadi — shu nisbatni oldindan o'zimiz beramiz). Natija element tartibida; xato element `ok:false`.
+ * Karusel rasmlari. `crop: "first"` (Instagram): HAMMASI birinchi (muvaffaqiyatli tayyorlangan) elementning chegaralangan (4:5..1.91:1) nisbatiga
+ * markazdan kesiladi (Meta karuselni birinchi rasm bo'yicha kesadi — shu nisbatni oldindan o'zimiz beramiz). `crop: "none"` (Threads): faqat
+ * JPEG + uzun tomon <= 1440, nisbat o'zgarmaydi. Natija element tartibida; xato element `ok:false`.
  */
-export async function prepareCarouselImages(items: readonly CarouselSourceItem[]): Promise<PreparedMediaImage[]> {
+export async function prepareCarouselImages(items: readonly CarouselSourceItem[], opts: { crop: "first" | "none" } = { crop: "first" }): Promise<PreparedMediaImage[]> {
   const out: PreparedMediaImage[] = [];
   let target: number | undefined;
   for (const item of items) {
-    const res = await fromSource(item.kind, item.url, target === undefined ? {} : { targetAspect: target });
-    if (res.ok && target === undefined && res.height > 0) target = res.width / res.height;
+    const mode = opts.crop === "none" ? { noCrop: true } : target === undefined ? {} : { targetAspect: target };
+    const res = await fromSource(item.kind, item.url, mode);
+    if (opts.crop === "first" && res.ok && target === undefined && res.height > 0) target = res.width / res.height;
     out.push(res);
   }
   return out;

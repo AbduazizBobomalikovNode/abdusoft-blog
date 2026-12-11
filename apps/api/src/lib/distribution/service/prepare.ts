@@ -8,9 +8,11 @@ import {
   splitXThread,
   validateDistributionOptions,
   variantLinkMode,
-  INSTAGRAM_CAROUSEL_AUTO_MAX,
-  INSTAGRAM_CAROUSEL_MIN,
   X_THREAD_MAX_PARTS,
+  THREADS_POST_LIMIT,
+  carouselBounds,
+  threadsLength,
+  threadsPublishParts,
   type ChannelCheck,
   type DistributionImageChoice,
   type DistributionLinkMode,
@@ -19,6 +21,7 @@ import {
   type DistributionOptions,
   type DistributionOptionsPatch,
   type DistributionPreviewResponse,
+  type ThreadsPartPreview,
   type DistributionVariantSource,
   type SocialVariant,
 } from "@blog/shared";
@@ -50,11 +53,13 @@ import {
   type SocialImageResult,
 } from "./images.js";
 import { latestPublishedPosts, loadPostForDistribution, toDistributionPost, toSocialPostInput, type LoadedPost } from "./post-source.js";
-import { syncLegacyIntoOptions, unsupportedMediaMessage } from "./variant-options.js";
+import { MEDIA_PROVIDERS, syncLegacyIntoOptions, unsupportedMediaMessage } from "./variant-options.js";
 import { getActiveDistribution, getLatestSent, toItemDto, type DistributionRow } from "./rows.js";
 
 /** Public URL kerak bo'lgan providerlar (platforma rasmni o'zi yuklab oladi). */
 const URL_IMAGE_PROVIDERS: ReadonlySet<ProviderId> = new Set(["threads", "instagram"]);
+/** Threads: javob (`reply_to_id`) postlari uchun kerakli ruxsat. */
+export const THREADS_REPLIES_SCOPE = "threads_manage_replies";
 /** Rasm baytlarini biz yuklaymiz. */
 const BYTES_IMAGE_PROVIDERS: ReadonlySet<ProviderId> = new Set(["linkedin", "x"]);
 
@@ -96,8 +101,11 @@ export interface ResolvedPlan {
   imageUrl: string | undefined;
   /** Variantning media qismi (karusel/Reel tafsilotlari bilan); GitHub uchun null. */
   media: DistributionMediaPreview | null;
-  /** Instagram karusel yoki Reel tanlangan: bitta rasm (`image`) ishlatilmaydi. */
+  /** Instagram/Threads karusel yoki video tanlangan: bitta rasm (`image`) ishlatilmaydi. */
   multiMedia: boolean;
+  /** Faqat Threads (variant bo'lsa): yuboriladigan postlar (0 — asosiy post, qolgani javoblar; `reply` havola posti ham shu yerda) va ularning `topic_tag`i. Aks holda `null`. */
+  threadsParts: ThreadsPartPreview[] | null;
+  topicTag: string | null;
   /** Yuborish uchun tayyor karusel/Reel (faqat `forSend`da to'liq URL'lar bilan; aks holda ko'rish uchun joy tutuvchilar). */
   publishMedia: PublishMedia | undefined;
   checks: ChannelCheck[];
@@ -267,7 +275,7 @@ export async function resolvePlan(postId: string, providerId: ProviderId, opts: 
   let image: SocialImageResult | null = null;
   let imageUrl: string | undefined;
   let imageMeta: ImageMeta | undefined;
-  const mediaKind = providerId === "instagram" && options ? options.media.kind : "none";
+  const mediaKind = MEDIA_PROVIDERS.has(providerId) && options ? options.media.kind : "none";
   const multiMedia = mediaKind === "images" || mediaKind === "video";
   const wantsImage = provider.capabilities.image && imageChoice !== "none" && !multiMedia;
   if (wantsImage) {
@@ -298,17 +306,18 @@ export async function resolvePlan(postId: string, providerId: ProviderId, opts: 
     }
   }
 
-  // --- Karusel / Reel (faqat Instagram) ---
+  // --- Karusel / video (Instagram: Reel, Threads: video post) ---
   let preflightMedia: PreflightMedia | undefined;
   let publishMedia: PublishMedia | undefined;
   let mediaItems: DistributionMediaItemPreview[] = [];
   if (multiMedia && options) {
-    const m = await prepareInstagramMedia(postId, post, options, { forSend: opts.forSend === true, cache: opts.cache });
+    const m = await prepareMultiMedia(providerId, postId, post, options, { forSend: opts.forSend === true, cache: opts.cache });
     checks.push(...m.checks);
     preflightMedia = m.preflight;
     mediaItems = m.items;
     if (m.preflight?.kind === "carousel") publishMedia = { kind: "carousel", items: m.preflight.items.map((i) => ({ imageUrl: i.imageUrl, ...(i.alt ? { alt: i.alt } : {}) })) };
     else if (m.preflight?.kind === "reel") publishMedia = { kind: "reel", videoUrl: m.preflight.videoUrl, ...(m.preflight.cover ? { coverUrl: m.preflight.cover.imageUrl } : {}), shareToFeed: true };
+    else if (m.preflight?.kind === "video") publishMedia = { kind: "video", videoUrl: m.preflight.videoUrl };
   }
 
   // --- Provayder tekshiruvlari ---
@@ -318,6 +327,24 @@ export async function resolvePlan(postId: string, providerId: ProviderId, opts: 
     if (readme === null) checks.push(check({ id: "dist.readme", group: "config", status: "warn", title: "README", message: "README'ni o'qib bo'lmadi — markerlar tekshirilmadi" }));
     else currentReadme = readme;
   }
+  // --- Threads: yuboriladigan postlar (zanjir / havola javobi) va mavzu tegi ---
+  let threadsParts: ThreadsPartPreview[] | null = null;
+  let topicTag: string | null = null;
+  let replyLinkPart = false;
+  if (providerId === "threads" && options && variant) {
+    topicTag = variant.topicTag;
+    const hasMedia = multiMedia || Boolean(imageUrl) || options.media.kind !== "none";
+    threadsParts = threadsPublishParts(text, options, post.url, hasMedia).map((p) => {
+      const units = threadsLength(p.text);
+      return { text: p.text, units, over: units > THREADS_POST_LIMIT, linkAttachment: p.linkAttachment };
+    });
+    // `threadsPublishParts` `reply` joylashuvida (havola bor, media-dan qat'i nazar) oxiriga qo'shimcha havola javobi qo'shadi.
+    replyLinkPart = threadsParts.length > 0 && effectiveLinkPlacement("threads", options) === "reply" && post.url.trim() !== "";
+    // Javob yozish (zanjir yoki havola javobi) `threads_manage_replies` ruxsatini talab qiladi; eski ulangan akkauntlarda bo'lmasligi mumkin.
+    if (threadsParts.length > 1 && account && !account.scopes.includes(THREADS_REPLIES_SCOPE)) {
+      checks.push(check({ id: "dist.scope.replies", group: "config", status: "error", title: "Javob yozish ruxsati", message: "Threads: javob yozish ruxsati yo'q — akkauntni qayta ulang" }));
+    }
+  }
   const input: PreflightInput = {
     post: toDistributionPost(post),
     ...(isGithub ? {} : { text }),
@@ -326,6 +353,9 @@ export async function resolvePlan(postId: string, providerId: ProviderId, opts: 
     ...(linkMode ? { linkMode } : {}),
     ...(providerId === "x" ? { xThread: { enabled: xThread, numbering: xThreadNumbering } } : {}),
     ...(preflightMedia ? { media: preflightMedia } : {}),
+    ...(threadsParts ? { threadsParts: threadsParts.map((p) => ({ text: p.text, linkAttachment: p.linkAttachment })) } : {}),
+    ...(providerId === "threads" ? { topicTag } : {}),
+    ...(replyLinkPart ? { replyLinkPart } : {}),
     ...(currentReadme !== undefined ? { currentReadme } : {}),
   };
   // Karusel/Reelda bitta rasm yo'q: provayderning "Rasm majburiy" (media.required) tekshiruvi bu rejimga tegishli emas.
@@ -342,7 +372,7 @@ export async function resolvePlan(postId: string, providerId: ProviderId, opts: 
   const errorCount = checks.filter((c) => c.status === "error").length;
   const warnCount = checks.filter((c) => c.status === "warn").length;
   const media = isGithub ? null : await buildMediaPreview(post, options, imageChoice, image, mediaItems);
-  return { post, provider, providerId, row, account, text, defaultText, edited, imageChoice, linkMode, xThread, xThreadNumbering, options, presetKey: picked.presetKey, variantSource: picked.source, linkAttachment, image, imageUrl, media, multiMedia, publishMedia, checks, errorCount, warnCount };
+  return { post, provider, providerId, row, account, text, defaultText, edited, imageChoice, linkMode, xThread, xThreadNumbering, options, presetKey: picked.presetKey, variantSource: picked.source, linkAttachment, image, imageUrl, media, multiMedia, threadsParts, topicTag, publishMedia, checks, errorCount, warnCount };
 }
 
 /** Joriy media sozlamasi: tanlangan elementlar, postdagi rasmlar va asosiy video xulosasi (oldindan ko'rish va MCP uchun). */
@@ -359,47 +389,52 @@ async function buildMediaPreview(post: LoadedPost, options: DistributionOptions 
   return { kind, layout: kind === "images" ? "carousel" : kind === "none" ? null : "single", items: kind === "images" || kind === "video" ? items : single, available: post.availableImages, video };
 }
 
-interface InstagramMediaResult {
+interface MultiMediaResult {
   checks: ChannelCheck[];
   preflight: PreflightMedia | undefined;
   items: DistributionMediaItemPreview[];
 }
 
 /** Karusel elementlari: aniq `items` (postdagi rasmlar yoki saytning OG rasmi) yoki avtomatik (postdagi birinchi rasmlar). */
-function carouselSources(post: LoadedPost, o: DistributionOptions): { sources: CarouselSourceItem[]; error: string | null } {
+function carouselSources(provider: ProviderId, post: LoadedPost, o: DistributionOptions): { sources: CarouselSourceItem[]; error: string | null } {
   const og = ogImageSourceUrl(post.slug);
   const explicit = o.media.items;
-  if (!explicit) return { sources: post.availableImages.slice(0, INSTAGRAM_CAROUSEL_AUTO_MAX).map((i) => ({ url: i.url, kind: i.kind })), error: null };
+  if (!explicit) return { sources: post.availableImages.slice(0, carouselBounds(provider).autoMax).map((i) => ({ url: i.url, kind: i.kind })), error: null };
   const error = validateImageSubset(explicit.map((i) => i.url).filter((u) => u !== og), post.availableImages);
   const byUrl = new Map(post.availableImages.map((i) => [i.url, i.kind] as const));
   return { sources: explicit.map((i) => ({ url: i.url, kind: i.url === og ? ("og" as const) : (byUrl.get(i.url) ?? "content") })), error };
 }
 
-/** Instagram karusel/Reel manbalarini tayyorlaydi (JPEG, URL) va tekshiruvlarini qaytaradi. Yuborish bu yerda emas (2-bosqich). */
-async function prepareInstagramMedia(postId: string, post: LoadedPost, o: DistributionOptions, ctx: { forSend: boolean; cache: PlanCache | undefined }): Promise<InstagramMediaResult> {
+/**
+ * Karusel/video manbalarini tayyorlaydi (JPEG, URL) va tekshiruvlarini qaytaradi. Yuborish bu yerda emas.
+ * Instagram: karusel birinchi rasm nisbatiga kesiladi, video — Reel (+ muqova). Threads: kesilmaydi, muqova yo'q, video — `{kind:"video"}`.
+ */
+async function prepareMultiMedia(provider: ProviderId, postId: string, post: LoadedPost, o: DistributionOptions, ctx: { forSend: boolean; cache: PlanCache | undefined }): Promise<MultiMediaResult> {
+  const crop = provider === "threads" ? "none" : "first";
+  const bounds = carouselBounds(provider);
   const checks: ChannelCheck[] = [];
   const urlFor = async (image: SocialImageOk, placeholder: string): Promise<string> => {
     if (ctx.forSend) return ensurePublicImageUrl(postId, image);
     return (await cachedPublicImageUrl(postId, image.fingerprint)) ?? `${await publicMediaBase()}/distribution/${postId}-${placeholder}.jpg`;
   };
   if (o.media.kind === "images") {
-    const { sources, error } = carouselSources(post, o);
+    const { sources, error } = carouselSources(provider, post, o);
     if (error) {
       checks.push(check({ id: "dist.media", group: "media", status: "error", title: "Karusel rasmlari", message: error }));
       return { checks, preflight: undefined, items: [] };
     }
-    if (sources.length < INSTAGRAM_CAROUSEL_MIN) {
+    if (sources.length < bounds.min) {
       const n = post.availableImages.length;
-      checks.push(check({ id: "dist.media", group: "media", status: "error", title: "Karusel rasmlari", message: `Karusel uchun kamida ${INSTAGRAM_CAROUSEL_MIN} ta rasm kerak (postda ${n} ta: muqova va matn ichidagi rasmlar)` }));
+      checks.push(check({ id: "dist.media", group: "media", status: "error", title: "Karusel rasmlari", message: `Karusel uchun kamida ${bounds.min} ta rasm kerak (postda ${n} ta: muqova va matn ichidagi rasmlar)` }));
       return { checks, preflight: undefined, items: sources.map((s) => ({ url: s.url, kind: s.kind, width: null, height: null, sizeBytes: null, error: null })) };
     }
-    const key = JSON.stringify(sources);
+    const key = JSON.stringify({ crop, sources });
     let pending: Promise<PreparedMediaImage[]> | undefined;
     if (ctx.cache) {
       const map = (ctx.cache.carousel ??= new Map());
       pending = map.get(key);
-      if (!pending) map.set(key, (pending = prepareCarouselImages(sources)));
-    } else pending = prepareCarouselImages(sources);
+      if (!pending) map.set(key, (pending = prepareCarouselImages(sources, { crop })));
+    } else pending = prepareCarouselImages(sources, { crop });
     const prepared = await pending;
     const alts = new Map(post.availableImages.map((i) => [i.url, i.alt] as const));
     const items: DistributionMediaItemPreview[] = [];
@@ -418,14 +453,14 @@ async function prepareInstagramMedia(postId: string, post: LoadedPost, o: Distri
     }
     return { checks, preflight: ready.length > 0 ? { kind: "carousel", items: ready } : undefined, items };
   }
-  // Reel
+  // Video (Instagram: Reel; Threads: video post)
   const video = post.mainVideo;
   if (!video) {
-    checks.push(check({ id: "dist.media", group: "media", status: "error", title: "Reels videosi", message: "Reels uchun postda asosiy video kerak (post muqovasi o'rniga biriktirilgan video)" }));
+    checks.push(check({ id: "dist.media", group: "media", status: "error", title: provider === "threads" ? "Threads videosi" : "Reels videosi", message: `${provider === "threads" ? "Threads video posti" : "Reels"} uchun postda asosiy video kerak (post muqovasi o'rniga biriktirilgan video)` }));
     return { checks, preflight: undefined, items: [] };
   }
   let cover: PreflightCarouselItem | undefined;
-  if (video.posterUrl) {
+  if (provider === "instagram" && video.posterUrl) {
     const posterUrl = video.posterUrl;
     let pending: Promise<PreparedMediaImage> | undefined;
     if (ctx.cache) {
@@ -439,10 +474,12 @@ async function prepareInstagramMedia(postId: string, post: LoadedPost, o: Distri
   }
   const stored = video.key ? await headStored(video.key).catch(() => null) : null;
   const sizeBytes = stored?.size ?? null;
+  const items: DistributionMediaItemPreview[] = [{ url: video.url, kind: "video", width: video.width, height: video.height, sizeBytes, error: null }];
+  if (provider === "threads") return { checks, preflight: { kind: "video", videoUrl: video.url, seconds: video.seconds, width: video.width, height: video.height, sizeBytes, mime: video.mime }, items };
   return {
     checks,
     preflight: { kind: "reel", videoUrl: video.url, seconds: video.seconds, width: video.width, height: video.height, sizeBytes, mime: video.mime, ...(cover ? { cover } : {}), shareToFeed: true },
-    items: [{ url: video.url, kind: "video", width: video.width, height: video.height, sizeBytes, error: null }],
+    items,
   };
 }
 
@@ -484,6 +521,7 @@ export async function buildPreview(postId: string, providerId: ProviderId, opts:
     xThreadNumbering: plan.xThreadNumbering,
     threadParts: plan.xThread ? splitXThread(plan.text, { numbering: plan.xThreadNumbering }).parts : null,
     threadMaxParts: plan.xThread ? X_THREAD_MAX_PARTS : null,
+    ...(providerId === "threads" ? { threadsParts: plan.threadsParts, topicTag: plan.topicTag } : {}),
     checks: plan.checks,
     canSend: plan.errorCount === 0,
     errorCount: plan.errorCount,

@@ -6,6 +6,14 @@
 
 ### O'zbekcha
 
+**Tarqatish: Threads karusel, video, javob zanjiri va mavzu tegi — 3-faza (shared + API + Claude)**
+- Threads: `options.media` `images` (karusel, 2..20 rasm, Instagramdan farqli kesilmaydi) va `video` (postning asosiy videosi, ≤ 5 daqiqa, ≤ 1 GB); aralash karusel yo'q. Presetlar `carousel`, `video`, `chain`.
+- Havola joyi `reply` (Threads): havola asosiy postga javob postida `link_attachment` kartasi bilan. Zanjir (`thread.enabled`): asosiy post + javob postlari, ko'pi bilan 10 qism, raqamlash ixtiyoriy, havola kartasi oxirgi qismda.
+- Mavzu tegi (`topic_tag`): `hashtags.max > 0` bo'lsa postning birinchi tegi asosiy postga yuboriladi; Threads matnida hashtag yo'q (presetlar matni o'zgardi, saqlangan versiyalar va muzlatilgan matn o'zgarmaydi).
+- EGASI UCHUN: javob yozish `threads_manage_replies` ruxsatini talab qiladi. Meta ilovasida uni yoqing va Threads akkauntini QAYTA ulang; qayta ulanmaguncha zanjir/`reply` preflight xatosi (`dist.scope.replies`) bilan to'siladi, oddiy postlar ishlayveradi.
+- Yuborish: har qism konteyneri `partial`da, video/karusel `processing` (30 daqiqa muddat), chiqqan qismlar `thread_ids`da; qayta urinish qolganini davom ettiradi. Migratsiya yo'q.
+- Claude: `preview_distribution` Threads uchun `media`, `threadsParts` va `topicTag` qaytaradi; `options`/presetlar tavsifi yangilandi. Yangi marshrut yo'q. Javob postida `link_attachment`, javoblar 250 limitiga kiradimi va karusel kesilishi UNVERIFIED. Batafsil: `docs/distribution.md` 13-bo'lim.
+
 **Tarqatish: Instagram karusel va Reels — 2-faza (shared + API + Claude)**
 - `options.media`: `images` (karusel, 2..20 rasm, birinchi element nisbatiga kesiladi) va `video` (postning asosiy videosidan Reel, `share_to_feed` doim yoqiq) — faqat Instagram; boshqa kanallarda «hali qo'llanmaydi». Instagram presetlari `carousel` va `reel` (foydalanib bo'lmasa sabab bilan ko'rinadi).
 - Yuborish: karusel child'lari `childIds` bilan davom etadi; Reel konteyneri hali tayyor bo'lmasa `processing` (urinish sanalmaydi, 60 s dan keyin qayta, 30 daqiqa muddat); to'xtab qolgan yuborish bosqichiga qarab `scheduled` yoki `needs_checking`. Preflight: karusel soni va har element, Reel davomiyligi/hajmi/mime, 9:16 emas bo'lsa ogohlantirish.
@@ -76,6 +84,14 @@
 - Yangi nullable ustun `posts.main_video` (additiv migratsiya `0020`); asosiy video qilingan ish o'chirilmaydi
 
 ### English
+
+**Distribution: Threads carousel, video, reply chain and topic tag - phase 3 (shared + API + Claude)**
+- Threads: `options.media` `images` (carousel, 2..20 images, not cropped unlike Instagram) and `video` (the post's main video, up to 5 minutes, up to 1 GB); mixed carousels are not supported. New presets `carousel`, `video`, `chain`.
+- Link placement `reply` (Threads): the link goes in a reply post to the main post with a `link_attachment` card. Chain (`thread.enabled`): a main post plus reply posts, at most 10 parts, numbering optional, the link card on the last part.
+- Topic tag (`topic_tag`): with `hashtags.max > 0` the post's first tag is sent on the main post; Threads text carries no hashtags (preset text changed; saved versions and frozen text are unchanged).
+- FOR THE OWNER: replying needs the `threads_manage_replies` permission. Enable it in the Meta app and RECONNECT the Threads account; until then a chain / `reply` is blocked by the preflight error `dist.scope.replies`, plain posts keep working.
+- Sending: each part's container lives in `partial`, video/carousel report `processing` (30-minute deadline), published parts are stored in `thread_ids`; a retry continues with the rest. No migration.
+- Claude: `preview_distribution` returns `media`, `threadsParts` and `topicTag` for Threads; the `options`/presets descriptions were updated. No new route. `link_attachment` on a reply, whether replies count toward the 250 limit, and carousel cropping are UNVERIFIED. Details: `docs/distribution.md` section 13.
 
 **Distribution: variants (presets), `options` and choice - phase 1 (shared + API + Claude)**
 - Ready-made variants per post + channel are computed on every call (never stored, no AI on the server): LinkedIn `short-card`/`medium-text`/`full-text`, X `short`/`no-link`/`thread`, Threads `short-link`/`medium-image`/`long`, Instagram `short`/`medium`/`full`. Text is built deterministically from the title, excerpt, headings, first paragraphs and tags and fitted to each provider's own limit (`packages/shared/src/social-variants.ts`). Telegram is untouched.

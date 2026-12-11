@@ -1,10 +1,9 @@
 import {
   DISTRIBUTION_PLACEMENT_LABELS,
   DISTRIBUTION_VERSION_NAME_MAX,
-  INSTAGRAM_CAROUSEL_AUTO_MAX,
-  INSTAGRAM_CAROUSEL_MIN,
   INSTAGRAM_HASHTAG_LIMIT,
   PROVIDER_LINK_PLACEMENTS,
+  carouselBounds,
   defaultDistributionOptions,
   imageChoiceToMedia,
   mediaToImageChoice,
@@ -35,9 +34,20 @@ export interface VariantSelection {
   options: DistributionOptions;
 }
 
-/** Hashtag soni yuqori chegarasi (UI): Instagram 5 (kuzatilgan chegara), qolganlarida 10. */
+/** Hashtag soni yuqori chegarasi (UI): Instagram 5 (kuzatilgan chegara), Threads 1 (`topic_tag`: "Mavzu tegi" yoqilgan/o'chiq), qolganlarida 10. */
 export function hashtagMaxFor(provider: DistributionProviderId): number {
+  if (provider === "threads") return 1;
   return provider === "instagram" ? INSTAGRAM_HASHTAG_LIMIT : 10;
+}
+
+/** Karusel / video (asosiy video) tanlovi bor kanallar: Instagram va Threads. */
+export function supportsMultiMedia(provider: DistributionProviderId): boolean {
+  return provider === "instagram" || provider === "threads";
+}
+
+/** Zanjir (thread) rejimi bor kanallar: X va Threads. */
+export function supportsThreadChain(provider: DistributionProviderId): boolean {
+  return provider === "x" || provider === "threads";
 }
 
 /** Havola joylari, faqat shu kanal uchun ruxsat etilganlari ("none" yo'q: o'chirish `include=false` bilan). */
@@ -45,13 +55,19 @@ export function linkPlacementsFor(provider: DistributionProviderId): Distributio
   return PROVIDER_LINK_PLACEMENTS[provider].filter((p) => p !== "none");
 }
 
-export function placementLabel(placement: string): string {
+export function placementLabel(placement: string, provider?: DistributionProviderId): string {
+  if (provider === "threads" && placement === "reply") return "Javob postida";
   return Object.prototype.hasOwnProperty.call(DISTRIBUTION_PLACEMENT_LABELS, placement) ? DISTRIBUTION_PLACEMENT_LABELS[placement as DistributionLinkPlacement] : placement;
 }
 
 export type UiMediaKind = "none" | "image" | "images" | "video";
 
 export const UI_MEDIA_KIND_LABEL: Record<UiMediaKind, string> = { none: "Hech narsa", image: "Rasm", images: "Rasmlar (karusel)", video: "Video (Reel)" };
+
+/** Media turi yorlig'i kanal bo'yicha: Instagram videosi "Reel", Threads'da oddiy "Video". */
+export function mediaKindLabel(provider: DistributionProviderId, kind: UiMediaKind): string {
+  return kind === "video" && provider === "threads" ? "Video" : UI_MEDIA_KIND_LABEL[kind];
+}
 
 /** Postdagi rasm turi -> karusel elementi turi (`video` bo'lmaydi: rasm sifatida muqova yoki matn ichidagi rasm). */
 function carouselItemKind(kind: ChannelPostImageOption["kind"]): "cover" | "og" | "content" {
@@ -66,12 +82,12 @@ export type OptionsChange =
   | { kind: "threadEnabled"; value: boolean }
   | { kind: "threadNumbering"; value: boolean }
   | { kind: "image"; value: DistributionImageChoice }
-  /** Instagram: media turi. `images` uchun `available` berilsa, birinchi rasmlar (ko'pi bilan 10) oldindan tanlanadi. */
+  /** Instagram va Threads: media turi. `images` uchun `available` berilsa, birinchi rasmlar (ko'pi bilan 10) oldindan tanlanadi. */
   | { kind: "mediaKind"; value: UiMediaKind; available?: readonly ChannelPostImageOption[] }
-  /** Instagram karuseli: tanlangan rasmlar tartib bilan (kerak bo'lsa 10 tagacha kesiladi, takrorlar tashlanadi). */
+  /** Instagram/Threads karuseli: tanlangan rasmlar tartib bilan (kerak bo'lsa 10 tagacha kesiladi, takrorlar tashlanadi). */
   | { kind: "mediaImages"; value: readonly { url: string; kind: "cover" | "og" | "content" }[] };
 
-/** Bitta boshqaruv o'zgarishini sozlamalarga qo'llaydi; natija har doim shu kanal uchun yaroqli (joy, chegara, zanjir faqat X). */
+/** Bitta boshqaruv o'zgarishini sozlamalarga qo'llaydi; natija har doim shu kanal uchun yaroqli (joy, chegara, zanjir faqat X va Threads). */
 export function changeOptions(provider: DistributionProviderId, o: DistributionOptions, change: OptionsChange): DistributionOptions {
   const allowed = linkPlacementsFor(provider);
   switch (change.kind) {
@@ -91,15 +107,15 @@ export function changeOptions(provider: DistributionProviderId, o: DistributionO
       return { ...o, hashtags: { max: Math.min(Math.max(n, 0), max) } };
     }
     case "threadEnabled":
-      if (provider !== "x") return o;
+      if (!supportsThreadChain(provider)) return o;
       return { ...o, thread: { enabled: change.value, numbering: o.thread?.numbering ?? false } };
     case "threadNumbering":
-      if (provider !== "x") return o;
+      if (!supportsThreadChain(provider)) return o;
       return { ...o, thread: { enabled: o.thread?.enabled ?? false, numbering: change.value } };
     case "image":
       return { ...o, media: imageChoiceToMedia(change.value) };
     case "mediaKind": {
-      if (provider !== "instagram") return o;
+      if (!supportsMultiMedia(provider)) return o;
       switch (change.value) {
         case "none":
           return { ...o, media: { kind: "none", source: "auto" } };
@@ -107,17 +123,18 @@ export function changeOptions(provider: DistributionProviderId, o: DistributionO
           return { ...o, media: { kind: "image", source: o.media.kind === "image" ? o.media.source : "auto" } };
         case "images": {
           if (o.media.kind === "images") return o;
-          const items = (change.available ?? []).slice(0, INSTAGRAM_CAROUSEL_AUTO_MAX).map((i) => ({ url: i.url, kind: carouselItemKind(i.kind) }));
-          return { ...o, media: { kind: "images", source: "auto", layout: "carousel", ...(items.length >= INSTAGRAM_CAROUSEL_MIN ? { items } : {}) } };
+          const bounds = carouselBounds(provider);
+          const items = (change.available ?? []).slice(0, bounds.autoMax).map((i) => ({ url: i.url, kind: carouselItemKind(i.kind) }));
+          return { ...o, media: { kind: "images", source: "auto", layout: "carousel", ...(items.length >= bounds.min ? { items } : {}) } };
         }
         case "video":
           return { ...o, media: { kind: "video", source: "auto", layout: "single" } };
       }
     }
     case "mediaImages": {
-      if (provider !== "instagram" || o.media.kind !== "images") return o;
+      if (!supportsMultiMedia(provider) || o.media.kind !== "images") return o;
       const seen = new Set<string>();
-      const items = change.value.filter((i) => (seen.has(i.url) ? false : (seen.add(i.url), true))).slice(0, INSTAGRAM_CAROUSEL_AUTO_MAX).map((i) => ({ url: i.url, kind: i.kind }));
+      const items = change.value.filter((i) => (seen.has(i.url) ? false : (seen.add(i.url), true))).slice(0, carouselBounds(provider).autoMax).map((i) => ({ url: i.url, kind: i.kind }));
       return { ...o, media: { ...o.media, items } };
     }
   }
@@ -244,24 +261,25 @@ export interface MediaKindChoice {
   reason: string | null;
 }
 
-/** Instagram media tanlovi: "Hech narsa / Rasm / Rasmlar (karusel) / Video (Reel)". Karusel (>=2 rasm) va Reel (asosiy video) postda bo'lmasa o'chiq, sababi bilan. */
-export function mediaKindChoices(media: DistributionMediaPreview | null): MediaKindChoice[] {
+/** Media tanlovi (Instagram va Threads): "Hech narsa / Rasm / Rasmlar (karusel) / Video". Karusel (>= min rasm) va video (asosiy video) postda bo'lmasa o'chiq, sababi bilan. */
+export function mediaKindChoices(provider: DistributionProviderId, media: DistributionMediaPreview | null): MediaKindChoice[] {
+  const min = carouselBounds(provider).min;
   const imageCount = media?.available.length ?? 0;
-  const carouselReason = imageCount >= INSTAGRAM_CAROUSEL_MIN ? null : `Postda kamida ${INSTAGRAM_CAROUSEL_MIN} ta rasm kerak (hozir: ${imageCount})`;
-  const reelReason = media?.video ? null : "Postda asosiy video yo'q — avval videoni yuklang";
+  const carouselReason = imageCount >= min ? null : `Postda kamida ${min} ta rasm kerak (hozir: ${imageCount})`;
+  const videoReason = media?.video ? null : "Postda asosiy video yo'q — avval videoni yuklang";
   return [
-    { value: "none", label: UI_MEDIA_KIND_LABEL.none, disabled: false, reason: null },
-    { value: "image", label: UI_MEDIA_KIND_LABEL.image, disabled: false, reason: null },
-    { value: "images", label: UI_MEDIA_KIND_LABEL.images, disabled: carouselReason !== null, reason: carouselReason },
-    { value: "video", label: UI_MEDIA_KIND_LABEL.video, disabled: reelReason !== null, reason: reelReason },
+    { value: "none", label: mediaKindLabel(provider, "none"), disabled: false, reason: null },
+    { value: "image", label: mediaKindLabel(provider, "image"), disabled: false, reason: null },
+    { value: "images", label: mediaKindLabel(provider, "images"), disabled: carouselReason !== null, reason: carouselReason },
+    { value: "video", label: mediaKindLabel(provider, "video"), disabled: videoReason !== null, reason: videoReason },
   ];
 }
 
 /** Karuselning haqiqiy tanlangan rasmlari (URL, tartib bilan). `items` yo'q bo'lsa — server avtomatik tanlaydi: postdagi rasmlarning birinchi 10 tasi. */
-export function carouselSelection(o: DistributionOptions, media: DistributionMediaPreview | null): string[] {
+export function carouselSelection(o: DistributionOptions, media: DistributionMediaPreview | null, provider: DistributionProviderId = "instagram"): string[] {
   if (o.media.kind !== "images") return [];
   if (o.media.items) return o.media.items.map((i) => i.url);
-  return (media?.available ?? []).slice(0, INSTAGRAM_CAROUSEL_AUTO_MAX).map((i) => i.url);
+  return (media?.available ?? []).slice(0, carouselBounds(provider).autoMax).map((i) => i.url);
 }
 
 /** Karusel tanlovi uchun `mediaImages` o'zgarishi: URL'lar -> `{url, kind}` (turi postdagi rasmdan). */
@@ -289,6 +307,7 @@ export function reelVideoLine(video: DistributionMediaVideoPreview): string {
 }
 
 /** Reel 9:16 emas (gorizontal): Instagram kvadrat/yonlarida qora chiziqlar bilan ko'rsatadi — ogohlantirish matni (aks holda `null`). */
-export function reelAspectNotice(video: DistributionMediaVideoPreview): string | null {
+export function reelAspectNotice(video: DistributionMediaVideoPreview, provider: DistributionProviderId = "instagram"): string | null {
+  if (provider === "threads") return null;
   return video.width > video.height ? "Video gorizontal (16:9): Reelda tepa va pastda qora chiziqlar bilan chiqadi. Vertikal (9:16) video yaxshiroq ko'rinadi." : null;
 }

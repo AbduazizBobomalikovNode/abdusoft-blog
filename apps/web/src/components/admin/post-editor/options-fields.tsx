@@ -1,9 +1,9 @@
 "use client";
 
-import { DISTRIBUTION_IMAGE_CHOICES, INSTAGRAM_CAROUSEL_AUTO_MAX, INSTAGRAM_CAROUSEL_MIN, mediaToImageChoice, type DistributionMediaPreview, type DistributionOptions, type DistributionProviderId } from "@blog/shared";
+import { DISTRIBUTION_IMAGE_CHOICES, carouselBounds, mediaToImageChoice, type DistributionMediaPreview, type DistributionOptions, type DistributionProviderId } from "@blog/shared";
 import { Label } from "@/components/ui/label";
 import { IMAGE_CHOICE_LABEL } from "@/lib/distribution-ui";
-import { LENGTH_KEYS, LENGTH_LABEL, carouselChangeFor, carouselSelection, changeOptions, hashtagMaxFor, linkPlacementsFor, mediaKindChoices, placementLabel, reelAspectNotice, reelVideoLine, type OptionsChange, type UiMediaKind } from "@/lib/distribution-variants";
+import { LENGTH_KEYS, LENGTH_LABEL, carouselChangeFor, carouselSelection, changeOptions, hashtagMaxFor, linkPlacementsFor, mediaKindChoices, placementLabel, reelAspectNotice, reelVideoLine, supportsMultiMedia, supportsThreadChain, type OptionsChange, type UiMediaKind } from "@/lib/distribution-variants";
 import { cn } from "cn";
 import { ImageOrderPicker } from "./image-order-picker";
 
@@ -20,26 +20,29 @@ interface Props {
   /** Zanjir bo'laklarining ko'pi bilan soni (matn tahlilidan). */
   threadMaxParts: number;
   onChange: (next: DistributionOptions) => void;
-  /** Serverdagi preview `media` qismi: postdagi rasmlar va asosiy video (Instagram karusel/Reel tanlovi uchun). */
+  /** Serverdagi preview `media` qismi: postdagi rasmlar va asosiy video (Instagram/Threads karusel va video tanlovi uchun). */
   media?: DistributionMediaPreview | null;
   /** "Standart" holat: eski shablon matni variant sozlamalaridan (uzunlik, hashtag) HOSIL BO'LMAGAN, shuning uchun ular ko'rsatilmaydi (matn bilan ziddiyat bo'lmasin). */
   legacy?: boolean;
 }
 
-/** Variant sozlamalari: matn uzunligi, havola, hashtag, rasm va (X) zanjir. O'zgarish `onChange` orqali to'liq sozlama sifatida qaytadi. */
+/** Variant sozlamalari: matn uzunligi, havola, hashtag (Threads: "Mavzu tegi"), rasm/karusel/video va (X, Threads) zanjir. O'zgarish `onChange` orqali to'liq sozlama sifatida qaytadi. */
 export function OptionsFields({ provider, options, imageSupported, disabled, threadFrozen, threadMaxParts, onChange, media = null, legacy = false }: Props) {
   const apply = (change: OptionsChange) => onChange(changeOptions(provider, options, change));
   const placements = linkPlacementsFor(provider);
   const maxTags = hashtagMaxFor(provider);
   const image = mediaToImageChoice(options.media);
-  const isX = provider === "x";
+  const isThreads = provider === "threads";
+  const chainSupported = supportsThreadChain(provider);
   const threadOn = options.thread?.enabled === true;
   const threadDisabled = disabled || threadFrozen;
-  const isIg = provider === "instagram";
+  const multiMedia = supportsMultiMedia(provider);
   const mediaKind: UiMediaKind = options.media.kind;
-  const mediaChoices = mediaKindChoices(media);
+  const mediaChoices = mediaKindChoices(provider, media);
   const available = media?.available ?? [];
-  const carouselUrls = carouselSelection(options, media);
+  const carouselUrls = carouselSelection(options, media, provider);
+  const bounds = carouselBounds(provider);
+  const unit = isThreads ? "post" : "tvit";
 
   return (
     <div className="flex flex-col gap-3 rounded-lg border border-border p-3" data-testid="dist-options">
@@ -72,17 +75,28 @@ export function OptionsFields({ provider, options, imageSupported, disabled, thr
         {options.link.include && placements.length > 1 ? (
           <select className={selectClass} value={options.link.placement} disabled={disabled} aria-label="Havola joyi" data-testid="dist-opt-link-placement"
             onChange={(e) => apply({ kind: "linkPlacement", value: e.target.value as (typeof placements)[number] })}>
-            {placements.map((p) => <option key={p} value={p}>{placementLabel(p)}</option>)}
+            {placements.map((p) => <option key={p} value={p}>{placementLabel(p, provider)}</option>)}
           </select>
         ) : options.link.include ? (
-          <p className="text-xs text-muted-foreground">Joyi: {placementLabel(options.link.placement)}</p>
+          <p className="text-xs text-muted-foreground">Joyi: {placementLabel(options.link.placement, provider)}</p>
+        ) : null}
+        {isThreads && options.link.include && options.link.placement === "reply" ? (
+          <p className="text-xs text-muted-foreground" data-testid="dist-opt-reply-note">Havola alohida javob postida havola kartasi bo&apos;lib chiqadi (Threads&apos;da «javoblarni boshqarish» ruxsati kerak).</p>
         ) : null}
         {provider === "instagram" && options.link.include && options.link.placement === "bio" ? (
           <p className="text-xs text-muted-foreground">Matnga «havola profil havolasida» iborasi qo&apos;shiladi (bio&apos;da blog havolasi borligini o&apos;zingiz tekshiring).</p>
         ) : null}
       </div>
 
-      {legacy ? null : (
+      {legacy ? null : isThreads ? (
+      <div className="flex flex-col gap-1.5" data-testid="dist-opt-topic-tag">
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={options.hashtags.max > 0} disabled={disabled} onChange={(e) => apply({ kind: "hashtags", value: e.target.checked ? 1 : 0 })} data-testid="dist-opt-topic-tag-toggle" />
+          Mavzu tegi
+        </label>
+        <p className="text-xs text-muted-foreground">Postning birinchi tegi ishlatiladi; Threads matnida hashtag yozilmaydi.</p>
+      </div>
+      ) : (
       <div className="flex flex-col gap-1.5">
         <Label htmlFor={`dist-opt-tags-${provider}`} className="text-xs">Hashtag (0–{maxTags})</Label>
         <div className="flex items-center gap-2">
@@ -94,7 +108,7 @@ export function OptionsFields({ provider, options, imageSupported, disabled, thr
       </div>
       )}
 
-      {isIg ? (
+      {multiMedia ? (
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="dist-opt-media" className="text-xs">Media</Label>
           <select id="dist-opt-media" className={selectClass} value={mediaKind} disabled={disabled} aria-label="Media turi" data-testid="dist-opt-media"
@@ -105,11 +119,11 @@ export function OptionsFields({ provider, options, imageSupported, disabled, thr
             <ImageOrderPicker
               available={available}
               selected={carouselUrls}
-              max={INSTAGRAM_CAROUSEL_AUTO_MAX}
-              min={INSTAGRAM_CAROUSEL_MIN}
+              max={bounds.autoMax}
+              min={bounds.min}
               disabled={disabled}
               label="Karusel rasmlari"
-              minMessage={`Karusel uchun kamida ${INSTAGRAM_CAROUSEL_MIN} ta rasm tanlang`}
+              minMessage={`Karusel uchun kamida ${bounds.min} ta rasm tanlang`}
               testId="dist-opt-carousel"
               onChange={(urls) => apply(carouselChangeFor(urls, available))}
             />
@@ -118,17 +132,17 @@ export function OptionsFields({ provider, options, imageSupported, disabled, thr
             media?.video ? (
               <div className="flex flex-col gap-0.5 text-xs text-muted-foreground" data-testid="dist-opt-reel-info">
                 <span>{reelVideoLine(media.video)}</span>
-                {reelAspectNotice(media.video) ? <span className="text-amber-700 dark:text-amber-300" data-testid="dist-opt-reel-aspect">{reelAspectNotice(media.video)}</span> : null}
-                <span>Reel ayni paytda lentaga ham chiqadi.</span>
+                {reelAspectNotice(media.video, provider) ? <span className="text-amber-700 dark:text-amber-300" data-testid="dist-opt-reel-aspect">{reelAspectNotice(media.video, provider)}</span> : null}
+                {isThreads ? <span>Video o&apos;z nisbatida yuboriladi (kesilmaydi).</span> : <span>Reel ayni paytda lentaga ham chiqadi.</span>}
               </div>
             ) : (
-              <p className="text-xs text-destructive" data-testid="dist-opt-reel-missing">Postda asosiy video yo&apos;q — Reel yuborib bo&apos;lmaydi.</p>
+              <p className="text-xs text-destructive" data-testid="dist-opt-reel-missing">Postda asosiy video yo&apos;q — {isThreads ? "video" : "Reel"} yuborib bo&apos;lmaydi.</p>
             )
           ) : null}
         </div>
       ) : null}
 
-      {imageSupported && (!isIg || mediaKind === "image") ? (
+      {imageSupported && (!multiMedia || mediaKind === "image") ? (
         <div className="flex flex-col gap-1.5">
           <Label className="text-xs">Rasm</Label>
           <select className={selectClass} value={image} disabled={disabled} aria-label="Rasm tanlovi" data-testid="dist-opt-image"
@@ -138,19 +152,23 @@ export function OptionsFields({ provider, options, imageSupported, disabled, thr
         </div>
       ) : null}
 
-      {isX ? (
-        <div className="flex flex-col gap-2" data-testid="dist-x-thread">
+      {chainSupported ? (
+        <div className="flex flex-col gap-2" data-testid={isThreads ? "dist-threads-chain" : "dist-x-thread"}>
           <label className="flex items-start gap-2 text-sm">
-            <input type="checkbox" className="mt-0.5" checked={threadOn} disabled={threadDisabled} onChange={(e) => apply({ kind: "threadEnabled", value: e.target.checked })} data-testid="dist-x-thread-toggle" />
+            <input type="checkbox" className="mt-0.5" checked={threadOn} disabled={threadDisabled} onChange={(e) => apply({ kind: "threadEnabled", value: e.target.checked })} data-testid={isThreads ? "dist-threads-chain-toggle" : "dist-x-thread-toggle"} />
             <span>
               <span className="font-medium">Zanjir (thread)</span>
-              <span className="block text-xs text-muted-foreground">Matn ketma-ket javob tvitlariga bo&apos;linadi: «---» satri — yangi tvit; 280 dan uzun qism o&apos;zi bo&apos;linadi (ko&apos;pi bilan {threadMaxParts} ta). O&apos;chiq bo&apos;lsa — bitta tvit.</span>
+              {isThreads ? (
+                <span className="block text-xs text-muted-foreground">Matn ketma-ket javob postlariga bo&apos;linadi: «---» satri — yangi post; 500 dan uzun qism o&apos;zi bo&apos;linadi (ko&apos;pi bilan {threadMaxParts} ta). O&apos;chiq bo&apos;lsa — bitta post.</span>
+              ) : (
+                <span className="block text-xs text-muted-foreground">Matn ketma-ket javob tvitlariga bo&apos;linadi: «---» satri — yangi tvit; 280 dan uzun qism o&apos;zi bo&apos;linadi (ko&apos;pi bilan {threadMaxParts} ta). O&apos;chiq bo&apos;lsa — bitta tvit.</span>
+              )}
             </span>
           </label>
           {threadOn ? (
             <label className="flex items-start gap-2 text-sm">
-              <input type="checkbox" className="mt-0.5" checked={options.thread?.numbering === true} disabled={threadDisabled} onChange={(e) => apply({ kind: "threadNumbering", value: e.target.checked })} data-testid="dist-x-thread-numbering" />
-              <span>Raqamlash (« 1/n » har bir tvit oxiriga; hisobga olinadi)</span>
+              <input type="checkbox" className="mt-0.5" checked={options.thread?.numbering === true} disabled={threadDisabled} onChange={(e) => apply({ kind: "threadNumbering", value: e.target.checked })} data-testid={isThreads ? "dist-threads-chain-numbering" : "dist-x-thread-numbering"} />
+              <span>Raqamlash (« 1/n » har bir {unit} oxiriga; hisobga olinadi)</span>
             </label>
           ) : null}
         </div>

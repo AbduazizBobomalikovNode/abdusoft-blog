@@ -312,11 +312,18 @@ export interface DistributionPreviewResponse {
   options: DistributionOptions | null;
   presetKey: string | null;
   variantSource: DistributionVariantSource;
-  /** Faqat X: zanjir rejimi, raqamlash va (yoqilgan bo'lsa) bo'laklar — web ko'rinishi va API yuborishi bir xil `splitXThread`dan. */
+  /** X va Threads: zanjir rejimi, raqamlash va (yoqilgan bo'lsa) bo'laklar — web ko'rinishi va API yuborishi bir xil `splitXThread` / `splitThreadsChain`dan (`weight` — provayder o'lchovidagi birlik). */
   xThread: boolean;
   xThreadNumbering: boolean;
   threadParts: { text: string; weight: number; over: boolean }[] | null;
   threadMaxParts: number | null;
+  /**
+   * Faqat Threads: yuboriladigan postlar (`threadsPublishParts`; 0 — asosiy post, qolgani javoblar), `units` — `threadsLength`, `over` — 500 dan oshdi,
+   * `linkAttachment` — shu postga biriktiriladigan havola kartasi. Maydon ixtiyoriy: eski API kodi uni berishi shart emas (`undefined`/`null` = yo'q).
+   */
+  threadsParts?: ThreadsPartPreview[] | null;
+  /** Faqat Threads: `topic_tag` (`toThreadsTopicTag`). Ixtiyoriy: yo'q/`null` = tegsiz. */
+  topicTag?: string | null;
   checks: ChannelCheck[];
   canSend: boolean;
   errorCount: number;
@@ -325,6 +332,14 @@ export interface DistributionPreviewResponse {
   distribution: DistributionItemDto | null;
   /** Shu post+kanalga avval muvaffaqiyatli yuborilgan nusxa (qayta yuborish ogohlantirishi uchun). */
   previouslySent: DistributionItemDto | null;
+}
+
+/** Threads preview bo'lagi (`threadsPublishParts` natijasi + o'lcham). */
+export interface ThreadsPartPreview {
+  text: string;
+  units: number;
+  over: boolean;
+  linkAttachment: string | null;
 }
 
 /** Variant manbasi tartibi: aniq options/preset -> qator -> tanlov (choice) -> provayder standarti. */
@@ -353,8 +368,12 @@ export interface DistributionPresetPreview {
   length: number;
   limit: number | null;
   unit: DistributionProviderCapabilitiesDto["textUnit"];
-  /** Faqat X zanjiri. */
+  /** X va Threads zanjiri. */
   threadParts: { text: string; weight: number; over: boolean }[] | null;
+  /** Faqat Threads (ixtiyoriy): `DistributionPreviewResponse.threadsParts` bilan bir xil. */
+  threadsParts?: ThreadsPartPreview[] | null;
+  /** Faqat Threads (ixtiyoriy): `topic_tag`. */
+  topicTag?: string | null;
   /** Havola amalda qayerda (text | card | attachment | bio | none). */
   linkPlacement: string;
   hashtagCount: number;

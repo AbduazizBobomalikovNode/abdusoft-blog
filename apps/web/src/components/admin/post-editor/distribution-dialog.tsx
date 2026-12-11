@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ExternalLink } from "lucide-react";
 import { toast } from "sonner";
-import { splitXThread, type AdminPostStatus, type ChannelStatus, DistributionChannelDto, DistributionChannelId, DistributionChoiceDto, DistributionItemDto, DistributionPostResponse, DistributionPresetPreview, DistributionPreviewResponse, DistributionProviderId, DistributionVersionDto } from "@blog/shared";
+import { THREADS_CHAIN_MAX_PARTS, THREADS_POST_LIMIT, splitThreadsChain, splitXThread, threadsLength, threadsPublishParts, type AdminPostStatus, type ChannelStatus, DistributionChannelDto, DistributionChannelId, DistributionChoiceDto, DistributionItemDto, DistributionPostResponse, DistributionPresetPreview, DistributionPreviewResponse, DistributionProviderId, DistributionVersionDto, ThreadsPartPreview } from "@blog/shared";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -89,7 +89,8 @@ function ChannelPanel({ postId, postStatus, channel, item, initialVersions, init
   const [xThread, setXThread] = useState(Boolean(item?.xThread));
   const [xThreadNumbering, setXThreadNumbering] = useState(Boolean(item?.xThreadNumbering));
   // Zanjirning bir qismi allaqachon platformada: matn va rejim muzlatilgan (qayta urinish qolgan qismlardan davom etadi).
-  const threadFrozen = isX && (item?.threadPosted ?? 0) > 0 && item?.status !== "sent";
+  const isThreads = provider === "threads";
+  const threadFrozen = (isX || isThreads) && (item?.threadPosted ?? 0) > 0 && item?.status !== "sent";
   const xModeBody = useMemo(() => (isX ? { xThread, xThreadNumbering } : {}), [isX, xThread, xThreadNumbering]);
   // Variant (preset + sozlamalar): tahrirlagichda aniq tanlangan bo'lsa so'rovlarga FAQAT `presetKey`/`options` ketadi (eski maydonlar emas).
   const [sel, setSel] = useState<VariantSelection | null>(() => (startVersion?.options ? { presetKey: startVersion.basePreset, options: startVersion.options } : null));
@@ -290,13 +291,31 @@ function ChannelPanel({ postId, postStatus, channel, item, initialVersions, init
     );
 
   // Zanjir: web ko'rinishi ham, API yuborishi ham BIR XIL `splitXThread` (packages/shared) dan; chegara har bir tvitga alohida.
-  const thread = useMemo(() => (isX && xThread ? splitXThread(text, { numbering: xThreadNumbering }) : null), [isX, xThread, xThreadNumbering, text]);
   const shownOptions = useMemo(
     () => sel?.options ?? optionsFromLegacy(provider, preview?.options ?? null, { imageChoice, linkMode, xThread, xThreadNumbering }),
     [sel, provider, preview?.options, imageChoice, linkMode, xThread, xThreadNumbering],
   );
+  // Threads zanjiri faqat variant sozlamalarida (`options.thread`); X zanjiri eski maydonlardan ham keladi.
+  const threadsChainOn = isThreads && shownOptions.thread?.enabled === true;
+  const thread = useMemo(
+    () => (isX && xThread ? splitXThread(text, { numbering: xThreadNumbering }) : threadsChainOn ? splitThreadsChain(text, { numbering: shownOptions.thread?.numbering === true }) : null),
+    [isX, xThread, xThreadNumbering, threadsChainOn, shownOptions.thread?.numbering, text],
+  );
+  // Threads yuboriladigan postlar: server `threadsParts` (matn serverdagidek bo'lsa), aks holda shu matn bo'yicha mahalliy hisob (`threadsPublishParts` — API bilan bir xil).
+  let threadsParts: ThreadsPartPreview[] | null = null;
+  if (isThreads) {
+    if (preview?.threadsParts?.length && text === preview.text) {
+      threadsParts = preview.threadsParts;
+    } else {
+      const hasMedia = shownOptions.media.kind !== "none" && !(shownOptions.media.kind === "image" && !preview?.image.previewUrl);
+      threadsParts = threadsPublishParts(text, shownOptions, preview?.postUrl ?? "", hasMedia).map((p) => {
+        const units = threadsLength(p.text);
+        return { text: p.text, units, over: units > THREADS_POST_LIMIT, linkAttachment: p.linkAttachment };
+      });
+    }
+  }
   const presetModified = Boolean(activePreset && sel && (!optionsEqual(activePreset.options, sel.options) || (preview ? text !== preview.defaultText : false)));
-  const counter = thread ? threadCounterView(thread) : counterView(provider, text, caps?.textMax ?? null);
+  const counter = thread ? threadCounterView(thread, isThreads ? "threads" : "x") : counterView(provider, text, caps?.textMax ?? null);
   const blocked = !preview || preview.errorCount > 0 || (!isGithub && counter.level === "over");
   // Reja uchun "post chop etilgan" tekshiruvi kutilmagan emas (hali chop etilmagan) — yuborish paytida baribir qayta tekshiriladi.
   const shownChecks = preview ? (postPublished ? preview.checks : preview.checks.filter((c) => c.id !== "dist.published")) : [];
@@ -335,10 +354,11 @@ function ChannelPanel({ postId, postStatus, channel, item, initialVersions, init
     authorHandle: channel.account?.username ? `@${channel.account.username.replace(/^@/, "")}` : null,
     postUrl: preview?.postUrl ?? "",
     postTitle: preview?.postTitle ?? "",
-    media: provider === "instagram" ? (preview?.media ?? null) : null,
+    media: provider === "instagram" || provider === "threads" ? (preview?.media ?? null) : null,
     imageUrl: caps?.image && imageChoice !== "none" && preview?.image.previewUrl && !preview.image.error ? preview.image.previewUrl : null,
     linkMode: provider === "linkedin" ? linkMode : null,
     thread,
+    ...(isThreads ? { threadsParts, topicTag: preview?.topicTag ?? null } : {}),
   } as const;
 
   return (
@@ -414,8 +434,8 @@ function ChannelPanel({ postId, postStatus, channel, item, initialVersions, init
       {/* Sozlamalar (Matn / Havola / Hashtag / Rasm / X zanjiri) */}
       {!isGithub ? (
         <>
-          <OptionsFields provider={provider} options={shownOptions} imageSupported={Boolean(caps?.image)} disabled={!actions.edit || busy} threadFrozen={threadFrozen} threadMaxParts={thread?.maxParts ?? 15} onChange={onOptionsChange} media={preview?.media ?? null} legacy={!sel} />
-          {threadFrozen ? <p className="text-xs text-amber-700 dark:text-amber-300" data-testid="dist-x-thread-frozen">Zanjirning {item?.threadPosted} ta tvitu allaqachon platformada — matn va rejim o&apos;zgarmaydi, qayta urinish qolgan qismdan davom etadi.</p> : null}
+          <OptionsFields provider={provider} options={shownOptions} imageSupported={Boolean(caps?.image)} disabled={!actions.edit || busy} threadFrozen={threadFrozen} threadMaxParts={thread?.maxParts ?? (isThreads ? THREADS_CHAIN_MAX_PARTS : 15)} onChange={onOptionsChange} media={preview?.media ?? null} legacy={!sel} />
+          {threadFrozen ? <p className="text-xs text-amber-700 dark:text-amber-300" data-testid="dist-x-thread-frozen">Zanjirning {item?.threadPosted} ta {isThreads ? "posti" : "tvitu"} allaqachon platformada — matn va rejim o&apos;zgarmaydi, qayta urinish qolgan qismdan davom etadi.</p> : null}
           {caps?.image ? (
             <div className="flex flex-col gap-1">
               {preview?.image.width ? <p className="text-xs text-muted-foreground">{preview.image.source === "og" ? "Sayt OG rasmi" : "Muqova"} · {preview.image.width}×{preview.image.height}</p> : null}
