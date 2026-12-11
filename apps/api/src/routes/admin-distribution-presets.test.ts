@@ -109,7 +109,7 @@ describe("presetKey / options in request bodies", () => {
     expect(legacy).toMatchObject({ variantSource: "default", options: null });
     expect((await call(`/posts/${post.id}/x/preview`, admin.cookie, { method: "POST", body: { options: { bogus: 1 } } })).status).toBe(400);
     expect((await call(`/posts/${post.id}/x/preview`, admin.cookie, { method: "POST", body: { options: { hashtags: { max: 99 } } } })).status).toBe(400);
-    const media = await call(`/posts/${post.id}/x/draft`, admin.cookie, { method: "PUT", body: { options: { media: { kind: "video" } } } });
+    const media = await call(`/posts/${post.id}/linkedin/draft`, admin.cookie, { method: "PUT", body: { options: { media: { kind: "video" } } } });
     expect(media.status).toBe(400);
     expect((await json<{ error: string }>(media)).error).toMatch(/hali qo'llanmaydi/);
     const draft = await call(`/posts/${post.id}/x/draft`, admin.cookie, { method: "PUT", body: { presetKey: "thread" } });

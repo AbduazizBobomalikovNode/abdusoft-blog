@@ -54,8 +54,14 @@ export interface PartialRefs {
   childrenCreatedAt?: string;
   /** Instagram: saqlangan konteyner/child'lar QAYSI kontent uchun yaratilgani (media turi + URL'lar + caption + variant barmoq izi). Mos kelmasa resume tashlanadi. */
   contentKey?: string;
-  /** X: yuklangan media id (tweet yaratilmay qolsa). */
+  /** X: yuklangan media id (tweet yaratilmay qolsa); video uchun — chunked yuklash id'si (`nextSegment` bilan davom etadi). */
   mediaId?: string;
+  /** X: bir nechta rasm (2-4) uchun yuklangan media id'lari (rasm tartibida; yo'qlari qayta yuklanadi). */
+  mediaIds?: string[];
+  /** X video: keyingi yuklanadigan (APPEND) qism indeksi (0 dan; satr sifatida saqlanadi). Barcha qismlar yuklangan bo'lsa — jami qismlar soni. */
+  nextSegment?: string;
+  /** X video: FINALIZE bajarilgan ("1") — qayta yuklanmaydi, faqat STATUS kutiladi. */
+  uploadFinalized?: string;
   /** LinkedIn: yuklangan rasm URN (post yaratilmay qolsa). */
   imageUrn?: string;
 }

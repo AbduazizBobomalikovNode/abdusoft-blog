@@ -172,6 +172,8 @@ export type PreflightMedia =
       height: number;
       sizeBytes: number | null;
       mime: string;
+      /** Faqat X: kodek holati (`null` — aniqlanmadi: ogohlantirish). `problem` — H.264/AAC emas (xato). */
+      codec?: { video: string | null; audio: string | null; problem?: string };
     };
 
 export interface PreflightInput {
@@ -193,8 +195,19 @@ export interface PreflightInput {
   threadsParts?: readonly { text: string; linkAttachment: string | null }[];
   /** Faqat Threads: `topic_tag` (`toThreadsTopicTag`) yoki `null`. */
   topicTag?: string | null;
-  /** Faqat Threads: `threadsParts`ning oxirgi bo'lagi — havola javobi (`reply`); u `THREADS_CHAIN_MAX_PARTS` sanog'iga kirmaydi. */
+  /** Threads: `threadsParts`ning oxirgi bo'lagi — havola javobi (`reply`); u `THREADS_CHAIN_MAX_PARTS` sanog'iga kirmaydi. X: matn oxiriga havola javob tviti qo'shiladi (`xPublishParts`); u zanjir sanog'iga KIRADI. */
   replyLinkPart?: boolean;
+}
+
+/**
+ * Faqat X: video baytlari manbasi. Provayder saqlashga (R2) bog'lanmaydi: `read(offset, length)` — `Range` o'qish (hech qachon butun fayl emas);
+ * `id` — manba kaliti (resume `contentKey`ga kiradi: boshqa fayl bilan davom ettirilmasin).
+ */
+export interface VideoByteSource {
+  id: string;
+  sizeBytes: number;
+  mime: string;
+  read(offset: number, length: number): Promise<Uint8Array>;
 }
 
 /** Yuborish media'si: karusel (child konteynerlar), Instagram Reel yoki umumiy video (Threads). */
@@ -208,6 +221,10 @@ export interface PublishInput {
   /** Tayyor matn (caller yoki `renderDefaultText`). */
   text: string;
   image?: ImageInput;
+  /** Faqat X: 2-4 rasm (`media_ids`; faqat birinchi tvitda). `image` bilan birga berilmaydi. */
+  images?: readonly ImageInput[];
+  /** Faqat X: video (chunked yuklash; baytlar `read` orqali bo'laklab o'qiladi). `image`/`images` bilan birga berilmaydi. */
+  video?: VideoByteSource;
   imageUrl?: string;
   linkMode?: "article" | "text";
   /** Threads: matnli postda `link_attachment` yuborilsinmi (standart: ha). Variantlarda `link.placement` != `attachment` bo'lsa false. */

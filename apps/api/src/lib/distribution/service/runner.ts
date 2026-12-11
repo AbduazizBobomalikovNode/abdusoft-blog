@@ -1,5 +1,5 @@
 import { and, eq, inArray, isNull, lte, lt, or, sql } from "drizzle-orm";
-import { splitXThread, type DistributionLinkMode } from "@blog/shared";
+import { splitXThread, xPublishParts, type DistributionLinkMode, type DistributionOptions } from "@blog/shared";
 import { config } from "../../../config.js";
 import { db } from "../../../db/index.js";
 import { distributionAccounts, distributions } from "../../../db/schema.js";
@@ -28,7 +28,10 @@ export const PROCESSING_DEADLINE_MS = 30 * 60_000;
 /** `processing` dan keyin qayta so'rash oralig'i (Meta: konteyner holatini daqiqada bir martadan ko'p so'ramang). */
 export const PROCESSING_RETRY_MS = 60_000;
 /** Konteyner muddati xabari provayder nomi bilan (Instagram va Threads — ikkalasi ham Meta). */
-export const processingDeadlineMessage = (label: string): string => `${label} konteyneri 30 daqiqada tayyor bo'lmadi — keyinroq qayta urinsangiz o'sha konteynerdan davom etiladi (Meta uni 24 soat saqlaydi)`;
+export const processingDeadlineMessage = (label: string): string =>
+  label === PROVIDER_LABEL.x
+    ? `${label} videosi 30 daqiqada qayta ishlanmadi — keyinroq qayta urinsangiz o'sha yuklangan videodan davom etiladi (yuklash qayta boshlanmaydi)`
+    : `${label} konteyneri 30 daqiqada tayyor bo'lmadi — keyinroq qayta urinsangiz o'sha konteynerdan davom etiladi (Meta uni 24 soat saqlaydi)`;
 export const PROCESSING_DEADLINE_MESSAGE = processingDeadlineMessage("Instagram");
 /** Media/konteyner resume (step + partial) va `processing` ishlaydigan provayderlar. */
 const MEDIA_RESUME_PROVIDERS: ReadonlySet<string> = new Set(["instagram", "threads"]);
@@ -49,20 +52,21 @@ export function rateLimitDelay(retryAt: Date | undefined, now: Date): number {
   return Math.min(Math.max(retryAt.getTime() - now.getTime(), RATE_LIMIT_MIN_MS), RATE_LIMIT_MAX_MS);
 }
 
-/** `distributions.partial` faqat satrlarni saqlaydi: `childIds` (raqamli id'lar) vergul bilan birlashtiriladi. */
+/** `distributions.partial` faqat satrlarni saqlaydi: `childIds` (Instagram) va `mediaIds` (X rasmlari) vergul bilan birlashtiriladi. */
+const LIST_PARTIAL_KEYS = ["childIds", "mediaIds"] as const;
 function partialToStrings(p: PartialRefs | undefined): Record<string, string> | null {
   if (!p) return null;
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(p)) {
     if (typeof v === "string" && v) out[k] = v;
-    else if (k === "childIds" && Array.isArray(v) && v.length > 0) out[k] = v.join(",");
+    else if ((LIST_PARTIAL_KEYS as readonly string[]).includes(k) && Array.isArray(v) && v.length > 0) out[k] = v.join(",");
   }
   return Object.keys(out).length > 0 ? out : null;
 }
 
 function partialFromStrings(p: Record<string, string>): PartialRefs {
-  const { childIds, ...rest } = p;
-  return { ...rest, ...(childIds ? { childIds: childIds.split(",").filter(Boolean) } : {}) };
+  const { childIds, mediaIds, ...rest } = p;
+  return { ...rest, ...(childIds ? { childIds: childIds.split(",").filter(Boolean) } : {}), ...(mediaIds ? { mediaIds: mediaIds.split(",").filter(Boolean) } : {}) };
 }
 
 /** Orqa fonda darhol ishga tushirish (so'rov kutmaydi). Testlarda o'chiq — testlar `runDistribution`ni o'zi chaqiradi. */
@@ -271,18 +275,21 @@ export async function runDistribution(id: string, now: Date = distNow()): Promis
     // X zanjiri: bo'laklar MUZLATILGAN matndan (plan.text = renderedText) qayta hisoblanadi — web ko'rinishi bilan bir xil `splitXThread`.
     // `row.threadIds` — oldingi urinishlarda yuborilganlar: provider ularni qayta yubormaydi, keyingi bo'lakdan davom etadi.
     let thread: PublishInput["thread"];
-    if (providerId === "x" && row.xThread) {
-      const split = splitXThread(plan.text, { numbering: row.xThreadNumbering });
+    // X: variant bo'lsa bo'laklar `xPublishParts` bilan (havola `reply` bo'lsa oxirida alohida javob tviti — bitta tvitli postda ham zanjir); variantsiz eski qator — avvalgi `splitXThread`.
+    const xOptions: DistributionOptions | null = providerId === "x" && plan.options ? { ...plan.options, thread: { enabled: row.xThread, numbering: row.xThreadNumbering } } : null;
+    const xParts = xOptions ? xPublishParts(plan.text, xOptions, plan.post.url) : null;
+    if (providerId === "x" && (row.xThread || xParts?.linkReply)) {
+      const parts = xParts ? xParts.parts : splitXThread(plan.text, { numbering: row.xThreadNumbering }).parts.map((p) => p.text);
       const posted = row.threadIds ?? [];
-      if (posted.length > split.count) throw new DistributionError({ kind: "validation_rejected", message: "Zanjir bo'laklari soni yuborilganidan kam — matn o'zgargan; platformada tekshiring" });
+      if (posted.length > parts.length) throw new DistributionError({ kind: "validation_rejected", message: "Zanjir bo'laklari soni yuborilganidan kam — matn o'zgargan; platformada tekshiring" });
       thread = {
-        parts: split.parts.map((p) => p.text),
+        parts,
         posted,
-        // Har bir tvitdan keyin darhol saqlanadi. `updatedAt` O'ZGARTIRILMAYDI: u shu urinishning claim belgisi (`claimed`).
+        // Har bir tvitdan keyin darhol saqlanadi; media bosqichi (`step`/`partial`) tvit chiqqach kerak emas: tozalanadi (tiklash noto'g'ri "xavfsiz qayta rejalash"ga yo'l qo'ymasin). `updatedAt` O'ZGARTIRILMAYDI: u shu urinishning claim belgisi (`claimed`).
         onProgress: async (ids) => {
           const saved = await db
             .update(distributions)
-            .set({ threadIds: [...ids] })
+            .set({ threadIds: [...ids], step: null, partial: null })
             .where(and(eq(distributions.id, row.id), inArray(distributions.status, ["sending", "needs_checking"]), claimed(row)))
             .returning();
           if (saved.length === 0) throw new Error("zanjir progressi saqlanmadi (qator boshqa urinishga o'tgan)");
@@ -312,6 +319,16 @@ export async function runDistribution(id: string, now: Date = distNow()): Promis
       };
     }
     const mediaResume = MEDIA_RESUME_PROVIDERS.has(providerId);
+    // X: rasmlar/video baytlari (karusel/video rejimi). Resume: progress har bosqichdan keyin saqlanadi (`step` + `partial`).
+    const xMedia = providerId === "x" && (plan.xImages || plan.xVideo);
+    const onProgress = async (progressStep: PublishStep, refs: PartialRefs) => {
+      const saved = await db
+        .update(distributions)
+        .set({ step: progressStep, partial: partialToStrings(refs) })
+        .where(and(eq(distributions.id, row.id), eq(distributions.status, "sending"), claimed(row)))
+        .returning();
+      if (saved.length === 0) throw new Error("yuborish progressi saqlanmadi (qator boshqa urinishga o'tgan)");
+    };
     const input: PublishInput = {
       post: toDistributionPost(plan.post),
       text: plan.text,
@@ -322,21 +339,13 @@ export async function runDistribution(id: string, now: Date = distNow()): Promis
       ...(providerId === "github" ? { latestPosts: await latestPublishedPosts(config.DISTRIBUTION_GITHUB_README_POSTS) } : {}),
       ...(row.partial && Object.keys(row.partial).length > 0 ? { resume: partialFromStrings(row.partial) } : {}),
       ...(thread ? { thread } : {}),
+      ...(xMedia && plan.xImages ? { images: plan.xImages } : {}),
+      ...(xMedia && plan.xVideo ? { video: plan.xVideo } : {}),
+      ...(providerId === "x" ? { onProgress } : {}),
       ...(mediaResume && plan.publishMedia ? { media: plan.publishMedia } : {}),
       ...(mediaResume && prev?.step ? { resumeStep: prev.step as PublishStep } : {}),
-      ...(mediaResume
-        ? {
-            // Har bosqichdan keyin darhol saqlanadi (step + partial). `updatedAt` O'ZGARTIRILMAYDI: u shu urinishning claim belgisi (`claimed`).
-            onProgress: async (progressStep: PublishStep, refs: PartialRefs) => {
-              const saved = await db
-                .update(distributions)
-                .set({ step: progressStep, partial: partialToStrings(refs) })
-                .where(and(eq(distributions.id, row.id), eq(distributions.status, "sending"), claimed(row)))
-                .returning();
-              if (saved.length === 0) throw new Error("yuborish progressi saqlanmadi (qator boshqa urinishga o'tgan)");
-            },
-          }
-        : {}),
+      // Har bosqichdan keyin darhol saqlanadi (step + partial). `updatedAt` O'ZGARTIRILMAYDI: u shu urinishning claim belgisi (`claimed`).
+      ...(mediaResume ? { onProgress } : {}),
     };
     const result = await provider.publish({ deps: providerDeps(), account: toConnected(account) }, input);
     await finishSent(row, result, plan.text, title);
@@ -388,11 +397,17 @@ export async function recoverInterruptedDistributions(now: Date = distNow(), all
     .where(
       and(
         stale,
-        inArray(distributions.step, SAFE_RESUME_STEPS),
         or(
-          eq(distributions.provider, "instagram"),
-          // Threads: faqat yangi (3-faza) qatorlar — `contentKey` yozilgan; eski `poll`/`container` qatorlari oldingi xatti-harakatda qoladi.
-          and(eq(distributions.provider, "threads"), sql`${distributions.partial} ? 'contentKey'`),
+          and(
+            inArray(distributions.step, SAFE_RESUME_STEPS),
+            or(
+              eq(distributions.provider, "instagram"),
+              // Threads: faqat yangi (3-faza) qatorlar — `contentKey` yozilgan; eski `poll`/`container` qatorlari oldingi xatti-harakatda qoladi.
+              and(eq(distributions.provider, "threads"), sql`${distributions.partial} ? 'contentKey'`),
+            ),
+          ),
+          // X media (4-faza): video yuklash (`upload`: INIT/APPEND/FINALIZE) yoki qayta ishlash kutilishi (`poll`) — tvit hali YARATILMAGAN (`publish` bosqichi alohida), saqlangan `mediaId`dan davom etiladi.
+          and(eq(distributions.provider, "x"), inArray(distributions.step, ["upload", "poll", "media"]), sql`(${distributions.partial} ? 'mediaId' OR ${distributions.partial} ? 'mediaIds')`),
         ),
       ),
     )

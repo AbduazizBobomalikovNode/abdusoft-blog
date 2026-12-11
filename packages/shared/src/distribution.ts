@@ -324,6 +324,8 @@ export interface DistributionPreviewResponse {
   threadsParts?: ThreadsPartPreview[] | null;
   /** Faqat Threads: `topic_tag` (`toThreadsTopicTag`). Ixtiyoriy: yo'q/`null` = tegsiz. */
   topicTag?: string | null;
+  /** Faqat X: havola `reply` joyida bo'lsa — oxirgi javob tvitining matni (`xPublishParts`); aks holda `null`/yo'q. */
+  xLinkReply?: string | null;
   checks: ChannelCheck[];
   canSend: boolean;
   errorCount: number;

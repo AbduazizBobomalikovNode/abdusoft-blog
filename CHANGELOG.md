@@ -6,6 +6,13 @@
 
 ### O'zbekcha
 
+**Tarqatish: X media — rasmlar, chunked video, havola javobi — 4-faza A qism (shared + API + web + Claude)**
+- X: `options.media` `images` (2..4 rasm, kesilmaydi, har biri ≤ 5 MB; bitta tvitda `media_ids`) va `video` (postning asosiy videosi: INIT → APPEND (4 MiB bo'laklar) → FINALIZE → STATUS polling; baytlar R2'dan `Range` bilan bo'laklab o'qiladi, butun fayl xotiraga olinmaydi). Zanjirda media faqat birinchi tvitda. Presetlar `images` va `video` (havolasiz, arzon).
+- Davom ettirish: `media_id`, `nextSegment`, `uploadFinalized`, `contentKey` `distributions.partial`da; qism xatosidan keyin qayta urinish yuklashni boshidan boshlamaydi; STATUS tugamasa `processing` (urinish sanalmaydi, 30 daqiqa muddat); server qayta ishga tushsa yuklash bosqichidagi qator qayta rejalanadi (tvit chiqqan/noma'lum bo'lsa — `needs_checking`). Migratsiya yo'q.
+- Havola joyi X uchun `text | reply | none`: `reply` — oxirida alohida javob tviti "To'liq maqola: URL" (zanjir sanog'iga kiradi). Default hamon havolasiz (URL'li post qimmat).
+- Preflight: rasmlar 2..4, video ≤ 140 s, ≤ 512 MB, H.264/AAC (kodek aniqlanmasa faqat ogohlantirish), narx ogohlantirishi (media/URL, UNVERIFIED). Chegaralar va endpoint shakllari hujjatdan olingan, JONLI SINALMAGAN (UNVERIFIED X1–X7, `docs/distribution.md` 14-bo'lim).
+- Admin UI: X uchun media tanlovi, rasmlar tanlagichi, preview'da rasmlar to'ri / video muqovasi / havola javob tviti. Claude: `preview_distribution` X uchun `media` va `linkReply` qaytaradi. LinkedIn media va birinchi izoh keyingi PR'da.
+
 **Tarqatish: Threads karusel, video, javob zanjiri va mavzu tegi — 3-faza (shared + API + Claude)**
 - Threads: `options.media` `images` (karusel, 2..20 rasm, Instagramdan farqli kesilmaydi) va `video` (postning asosiy videosi, ≤ 5 daqiqa, ≤ 1 GB); aralash karusel yo'q. Presetlar `carousel`, `video`, `chain`.
 - Havola joyi `reply` (Threads): havola asosiy postga javob postida `link_attachment` kartasi bilan. Zanjir (`thread.enabled`): asosiy post + javob postlari, ko'pi bilan 10 qism, raqamlash ixtiyoriy, havola kartasi oxirgi qismda.
@@ -84,6 +91,13 @@
 - Yangi nullable ustun `posts.main_video` (additiv migratsiya `0020`); asosiy video qilingan ish o'chirilmaydi
 
 ### English
+
+**Distribution: X media - images, chunked video, link reply - phase 4 part A (shared + API + web + Claude)**
+- X: `options.media` `images` (2..4 images, not cropped, <= 5 MB each; one tweet with `media_ids`) and `video` (the post's main video: INIT -> APPEND (4 MiB parts) -> FINALIZE -> STATUS polling; bytes are read from R2 in `Range` parts, the whole file is never held in memory). In a thread the media goes on the first tweet only. Presets `images` and `video` (linkless, cheaper).
+- Resume: `media_id`, `nextSegment`, `uploadFinalized`, `contentKey` are kept in `distributions.partial`; a retry after a failed segment does not restart the upload; a STATUS timeout is `processing` (no attempt used, 30-minute deadline); a restart during the upload step reschedules the row (a created/unknown tweet stays `needs_checking`). No migration.
+- Link placement for X: `text | reply | none`; `reply` adds a final reply tweet "To'liq maqola: URL" (counts toward the thread limit). The default is still linkless (URL posts cost more).
+- Preflight: 2..4 images, video <= 140 s, <= 512 MB, H.264/AAC (an undetectable codec only warns), a price warning for media/URLs (UNVERIFIED). Limits and endpoint shapes are doc-based and NOT live-tested (UNVERIFIED X1-X7, `docs/distribution.md` section 14).
+- Admin UI: media choice for X, image picker, preview with image grid / video poster / link reply tweet. Claude: `preview_distribution` returns `media` and `linkReply` for X. LinkedIn media and first comments follow in the next PR.
 
 **Distribution: Threads carousel, video, reply chain and topic tag - phase 3 (shared + API + Claude)**
 - Threads: `options.media` `images` (carousel, 2..20 images, not cropped unlike Instagram) and `video` (the post's main video, up to 5 minutes, up to 1 GB); mixed carousels are not supported. New presets `carousel`, `video`, `chain`.

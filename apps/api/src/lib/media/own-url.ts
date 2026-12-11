@@ -53,3 +53,23 @@ export async function ownMediaMatcher(): Promise<(url: string) => boolean> {
   const prefixes = await ownMediaPrefixes();
   return (url) => isOwnMediaUrlWith(url, prefixes);
 }
+
+/**
+ * Blogning o'z media URL'i -> saqlash kaliti (R2 yoki mahalliy `uploads/`). O'z URL'i bo'lmasa `null`.
+ * X video yuklash uchun: `render` manbali video faqat URL bilan saqlangan (kalit yo'q) — baytlar kalit orqali bo'laklab o'qiladi.
+ */
+export async function ownMediaKey(url: string): Promise<string | null> {
+  const prefixes = await ownMediaPrefixes();
+  if (!isOwnMediaUrlWith(url, prefixes)) return null;
+  const u = new URL(url);
+  const path = decodeURIComponent(u.pathname);
+  for (const p of prefixes) {
+    const base = decodeURIComponent(p.pathname.endsWith("/") ? p.pathname : `${p.pathname}/`);
+    if (u.origin === p.origin && path.startsWith(base) && path.length > base.length) {
+      const key = path.slice(base.length);
+      // `%5C` -> `\` yoki NUL: Windows'da `path.join` uni ajratgich deb hisoblaydi — kalit sifatida rad etiladi.
+      return key.includes("\\") || key.includes("\0") ? null : key;
+    }
+  }
+  return null;
+}

@@ -3,6 +3,8 @@ import {
   DISTRIBUTION_VERSION_NAME_MAX,
   INSTAGRAM_HASHTAG_LIMIT,
   PROVIDER_LINK_PLACEMENTS,
+  X_IMAGES_MAX,
+  X_IMAGES_MIN,
   carouselBounds,
   defaultDistributionOptions,
   imageChoiceToMedia,
@@ -40,9 +42,9 @@ export function hashtagMaxFor(provider: DistributionProviderId): number {
   return provider === "instagram" ? INSTAGRAM_HASHTAG_LIMIT : 10;
 }
 
-/** Karusel / video (asosiy video) tanlovi bor kanallar: Instagram va Threads. */
+/** Karusel / video (asosiy video) tanlovi bor kanallar: Instagram, Threads va X (X: 2–4 rasm yoki 1 video, birinchi tvitda). */
 export function supportsMultiMedia(provider: DistributionProviderId): boolean {
-  return provider === "instagram" || provider === "threads";
+  return provider === "instagram" || provider === "threads" || provider === "x";
 }
 
 /** Zanjir (thread) rejimi bor kanallar: X va Threads. */
@@ -57,6 +59,7 @@ export function linkPlacementsFor(provider: DistributionProviderId): Distributio
 
 export function placementLabel(placement: string, provider?: DistributionProviderId): string {
   if (provider === "threads" && placement === "reply") return "Javob postida";
+  if (provider === "x" && placement === "reply") return "Javob tvitida";
   return Object.prototype.hasOwnProperty.call(DISTRIBUTION_PLACEMENT_LABELS, placement) ? DISTRIBUTION_PLACEMENT_LABELS[placement as DistributionLinkPlacement] : placement;
 }
 
@@ -64,9 +67,10 @@ export type UiMediaKind = "none" | "image" | "images" | "video";
 
 export const UI_MEDIA_KIND_LABEL: Record<UiMediaKind, string> = { none: "Hech narsa", image: "Rasm", images: "Rasmlar (karusel)", video: "Video (Reel)" };
 
-/** Media turi yorlig'i kanal bo'yicha: Instagram videosi "Reel", Threads'da oddiy "Video". */
+/** Media turi yorlig'i kanal bo'yicha: Instagram videosi "Reel", Threads va X'da oddiy "Video"; X rasmlari "Rasmlar (2–4)". */
 export function mediaKindLabel(provider: DistributionProviderId, kind: UiMediaKind): string {
-  return kind === "video" && provider === "threads" ? "Video" : UI_MEDIA_KIND_LABEL[kind];
+  if (provider === "x" && kind === "images") return `Rasmlar (${X_IMAGES_MIN}–${X_IMAGES_MAX})`;
+  return kind === "video" && (provider === "threads" || provider === "x") ? "Video" : UI_MEDIA_KIND_LABEL[kind];
 }
 
 /** Postdagi rasm turi -> karusel elementi turi (`video` bo'lmaydi: rasm sifatida muqova yoki matn ichidagi rasm). */
@@ -308,6 +312,6 @@ export function reelVideoLine(video: DistributionMediaVideoPreview): string {
 
 /** Reel 9:16 emas (gorizontal): Instagram kvadrat/yonlarida qora chiziqlar bilan ko'rsatadi — ogohlantirish matni (aks holda `null`). */
 export function reelAspectNotice(video: DistributionMediaVideoPreview, provider: DistributionProviderId = "instagram"): string | null {
-  if (provider === "threads") return null;
+  if (provider === "threads" || provider === "x") return null;
   return video.width > video.height ? "Video gorizontal (16:9): Reelda tepa va pastda qora chiziqlar bilan chiqadi. Vertikal (9:16) video yaxshiroq ko'rinadi." : null;
 }

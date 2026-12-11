@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ExternalLink } from "lucide-react";
 import { toast } from "sonner";
-import { THREADS_CHAIN_MAX_PARTS, THREADS_POST_LIMIT, splitThreadsChain, splitXThread, threadsLength, threadsPublishParts, type AdminPostStatus, type ChannelStatus, DistributionChannelDto, DistributionChannelId, DistributionChoiceDto, DistributionItemDto, DistributionPostResponse, DistributionPresetPreview, DistributionPreviewResponse, DistributionProviderId, DistributionVersionDto, ThreadsPartPreview } from "@blog/shared";
+import { THREADS_CHAIN_MAX_PARTS, THREADS_POST_LIMIT, splitThreadsChain, splitXThread, threadsLength, threadsPublishParts, xPublishParts, type AdminPostStatus, type ChannelStatus, DistributionChannelDto, DistributionChannelId, DistributionChoiceDto, DistributionItemDto, DistributionPostResponse, DistributionPresetPreview, DistributionPreviewResponse, DistributionProviderId, DistributionVersionDto, ThreadsPartPreview } from "@blog/shared";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -314,6 +314,12 @@ function ChannelPanel({ postId, postStatus, channel, item, initialVersions, init
       });
     }
   }
+  // X: havola `reply` bo'lsa — oxirgi javob tvitining matni (API bilan bir xil `xPublishParts`); serverdagi preview matni bilan bir xil bo'lsa serverniki.
+  let xLinkReply: string | null = null;
+  if (isX && text.trim()) {
+    const xp = xPublishParts(text, { ...shownOptions, thread: { enabled: xThread, numbering: xThreadNumbering } }, preview?.postUrl ?? "");
+    xLinkReply = xp.linkReply ? (xp.parts.at(-1) ?? null) : null;
+  }
   const presetModified = Boolean(activePreset && sel && (!optionsEqual(activePreset.options, sel.options) || (preview ? text !== preview.defaultText : false)));
   const counter = thread ? threadCounterView(thread, isThreads ? "threads" : "x") : counterView(provider, text, caps?.textMax ?? null);
   const blocked = !preview || preview.errorCount > 0 || (!isGithub && counter.level === "over");
@@ -354,11 +360,12 @@ function ChannelPanel({ postId, postStatus, channel, item, initialVersions, init
     authorHandle: channel.account?.username ? `@${channel.account.username.replace(/^@/, "")}` : null,
     postUrl: preview?.postUrl ?? "",
     postTitle: preview?.postTitle ?? "",
-    media: provider === "instagram" || provider === "threads" ? (preview?.media ?? null) : null,
+    media: provider === "instagram" || provider === "threads" || provider === "x" ? (preview?.media ?? null) : null,
     imageUrl: caps?.image && imageChoice !== "none" && preview?.image.previewUrl && !preview.image.error ? preview.image.previewUrl : null,
     linkMode: provider === "linkedin" ? linkMode : null,
     thread,
     ...(isThreads ? { threadsParts, topicTag: preview?.topicTag ?? null } : {}),
+    ...(isX ? { xLinkReply } : {}),
   } as const;
 
   return (

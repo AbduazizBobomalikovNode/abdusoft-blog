@@ -15,7 +15,7 @@ const choice = (over: Partial<DistributionChoiceDto> = {}): DistributionChoiceDt
 describe("link placements and hashtag limits per provider", () => {
   it("offers only placements allowed for the provider (no 'none': off is include=false)", () => {
     expect(linkPlacementsFor("linkedin")).toEqual(["text", "card"]);
-    expect(linkPlacementsFor("x")).toEqual(["text"]);
+    expect(linkPlacementsFor("x")).toEqual(["text", "reply"]);
     expect(linkPlacementsFor("threads")).toEqual(["text", "attachment", "reply"]);
     expect(linkPlacementsFor("instagram")).toEqual(["text", "bio"]);
   });
@@ -246,7 +246,25 @@ describe("Instagram media options", () => {
     expect(carouselSelection(changeOptions("threads", th, { kind: "mediaKind", value: "images" }), { ...base, kind: "images" }, "threads")).toHaveLength(10);
     expect(reelAspectNotice({ url: "u", posterUrl: null, width: 1920, height: 1080, seconds: 5, sizeBytes: null }, "threads")).toBeNull();
     expect(supportsMultiMedia("threads")).toBe(true);
-    expect(supportsMultiMedia("x")).toBe(false);
+    expect(supportsMultiMedia("instagram")).toBe(true);
+  });
+
+  it("X: images 2-4 (auto picks at most 4), plain 'Video' label, no 9:16 notice, reply label, min 2 reason", () => {
+    const x = defaultDistributionOptions("x");
+    const base: DistributionMediaPreview = { kind: "image", layout: "single", items: [], available: avail, video: { url: "u", posterUrl: null, width: 1920, height: 1080, seconds: 5, sizeBytes: null } };
+    expect(supportsMultiMedia("x")).toBe(true);
+    expect(mediaKindChoices("x", base).map((c) => c.label)).toEqual(["Hech narsa", "Rasm", "Rasmlar (2–4)", "Video"]);
+    expect(mediaKindChoices("x", { ...base, available: avail.slice(0, 1) })[2]!.reason).toMatch(/kamida 2/);
+    const c = changeOptions("x", x, { kind: "mediaKind", value: "images", available: avail });
+    expect(c.media).toMatchObject({ kind: "images", layout: "carousel" });
+    expect(c.media.items).toHaveLength(4);
+    expect(changeOptions("x", c, { kind: "mediaImages", value: avail.slice(0, 7).map((i) => ({ url: i.url, kind: "content" as const })) }).media.items).toHaveLength(4);
+    expect(carouselSelection(changeOptions("x", x, { kind: "mediaKind", value: "images" }), { ...base, kind: "images" }, "x")).toHaveLength(4);
+    expect(changeOptions("x", c, { kind: "mediaKind", value: "video" }).media).toEqual({ kind: "video", source: "auto", layout: "single" });
+    expect(reelAspectNotice(base.video!, "x")).toBeNull();
+    expect(placementLabel("reply", "x")).toBe("Javob tvitida");
+    expect(changeOptions("x", x, { kind: "linkPlacement", value: "reply" }).link).toEqual({ include: true, placement: "reply" });
+    expect(changeOptions("x", x, { kind: "linkPlacement", value: "card" })).toBe(x);
   });
 
   it("reel video line and 16:9 notice", () => {

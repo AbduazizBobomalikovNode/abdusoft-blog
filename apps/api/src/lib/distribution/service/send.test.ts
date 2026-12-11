@@ -296,13 +296,13 @@ describe("resume from partial", () => {
     expect(callPaths()).toEqual(["GET graph.facebook.com/v27.0/5001", "POST graph.facebook.com/v27.0/IG1/media_publish", "GET graph.facebook.com/v27.0/6001"]);
     expect((await rowOf(d.id)).status).toBe("sent");
   });
-  it("X: media uploaded, tweet fails -> failed keeps mediaId", async () => {
+  it("X: media uploaded, tweet rejected with 4xx -> failed, partial cleared (media is not reused)", async () => {
     const post = await svc.fx.insertPost();
     await svc.fx.insertAccount("x", now());
     mock.use((c) => (c.path === "/2/tweets" && c.method === "POST" ? new Response(JSON.stringify({ detail: "bad" }), { status: 400 }) : undefined));
     const d = await send(post.id, "x");
     await svc.runner.runDistribution(d.id);
-    expect(await rowOf(d.id)).toMatchObject({ status: "failed", partial: { mediaId: "media-1" } });
+    expect(await rowOf(d.id)).toMatchObject({ status: "failed", partial: null });
   });
 });
 
