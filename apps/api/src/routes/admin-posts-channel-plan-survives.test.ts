@@ -18,7 +18,7 @@ import { recordChannelError } from "../telegram/channel-last-error.js";
 import { sendPostToChannel } from "../telegram/channel-send.js";
 import { CHANNEL_LAST_ERROR_MAX, sanitizeChannelError } from "../telegram/channel-last-error.js";
 import { registerTelegramPublishing } from "../telegram/publish.js";
-import { createTestUser, type TestUser } from "../test/auth-test-helpers.js";
+import { createTestUser, type TestUser, TEST_ORIGIN } from "../test/auth-test-helpers.js";
 import { migrateTestDb } from "../test/migrate-test-db.js";
 
 const TINY_PNG = Buffer.from(
@@ -45,7 +45,7 @@ const sendCalls = (calls: Call[]) => calls.filter((c) => ["sendMessage", "sendPh
 async function req(urlPath: string, cookie: string, init: RequestInit = {}) {
   return app.request(urlPath, {
     ...init,
-    headers: { ...(init.headers ?? {}), cookie, ...(init.body ? { "content-type": "application/json" } : {}) },
+    headers: { ...(init.headers ?? {}), cookie, origin: TEST_ORIGIN, ...(init.body ? { "content-type": "application/json" } : {}) },
   });
 }
 const send = (method: string, urlPath: string, cookie: string, body?: unknown) =>

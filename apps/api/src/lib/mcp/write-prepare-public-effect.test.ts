@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import type { Hono } from "hono";
 import { startMockTelegram } from "../../../scripts/mock-telegram.js";
 import { migrateTestDb } from "../../test/migrate-test-db.js";
-import { createTestUser, TEST_USER_PASSWORD, type TestUser } from "../../test/auth-test-helpers.js";
+import { createTestUser, TEST_USER_PASSWORD, type TestUser, TEST_ORIGIN } from "../../test/auth-test-helpers.js";
 import { API, ALL_BLOG_SCOPES, callTool, connect, type Json } from "../../test/mcp-harness.js";
 
 vi.hoisted(() => {
@@ -31,7 +31,7 @@ const ok = async (name: string, args: Record<string, unknown> = {}) => {
 };
 const row = async (id: string) => (await db.select().from(s.posts).where(eq(s.posts.id, id)))[0]!;
 const panel = (path: string, method: string, body?: unknown) =>
-  app.request(`${API}${path}`, { method, headers: { cookie: admin.cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined });
+  app.request(`${API}${path}`, { method, headers: { cookie: admin.cookie, origin: TEST_ORIGIN, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined });
 
 async function scheduledPostWithVersion(title: string) {
   const created = (await ok("create_post_draft", { title, content_markdown: "## Salom\n\nBu rejalashtirilgan post uchun yetarlicha uzun matn. ".repeat(6) })).post;

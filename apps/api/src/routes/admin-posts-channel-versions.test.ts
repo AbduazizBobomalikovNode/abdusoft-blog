@@ -17,7 +17,7 @@ import { clearChannelInfoCache } from "../telegram/channel-info.js";
 import { clearPreparedImageCache, getPreparedImage } from "../telegram/channel-media.js";
 import { runDueChannelSends } from "../telegram/channel-plan.js";
 import { registerTelegramPublishing } from "../telegram/publish.js";
-import { createTestUser, type TestUser } from "../test/auth-test-helpers.js";
+import { createTestUser, type TestUser, TEST_ORIGIN } from "../test/auth-test-helpers.js";
 import { migrateTestDb } from "../test/migrate-test-db.js";
 
 let MOCK_ROOT = "";
@@ -36,7 +36,7 @@ const sentCalls = (calls: Call[]) => calls.filter((c) => ["sendMessage", "sendPh
 async function api(method: string, urlPath: string, cookie: string | null, body?: unknown) {
   return app.request(urlPath, {
     method,
-    headers: { ...(cookie ? { cookie } : {}), ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+    headers: { ...(cookie ? { cookie, origin: TEST_ORIGIN } : {}), ...(body !== undefined ? { "content-type": "application/json" } : {}) },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
 }

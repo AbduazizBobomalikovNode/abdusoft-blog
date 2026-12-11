@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { Hono } from "hono";
 import { migrateTestDb } from "../../test/migrate-test-db.js";
-import { createTestUser, TEST_USER_PASSWORD, type TestUser } from "../../test/auth-test-helpers.js";
+import { createTestUser, TEST_USER_PASSWORD, type TestUser, TEST_ORIGIN } from "../../test/auth-test-helpers.js";
 import { API, authorize, callTool, connect, exchangeCode, mcpCall, registerClient, type Json } from "../../test/mcp-harness.js";
 import { FAKE_WORKER, sbOf, waitFor } from "../../test/video-harness.js";
 
@@ -54,7 +54,7 @@ let s: typeof import("../../db/schema.js");
 let jobs: typeof import("../video/jobs.js");
 const creds = () => ({ email: admin.email, password: TEST_USER_PASSWORD });
 const call = (tok: string, name: string, args: Record<string, unknown> = {}) => callTool(app, tok, name, args);
-const web = (p: string, init: { method?: string; as?: TestUser } = {}) => app.request(`${API}${p}`, { method: init.method ?? "GET", headers: { cookie: (init.as ?? admin).cookie } });
+const web = (p: string, init: { method?: string; as?: TestUser } = {}) => app.request(`${API}${p}`, { method: init.method ?? "GET", headers: { cookie: (init.as ?? admin).cookie, origin: TEST_ORIGIN } });
 const idle = () =>
   waitFor(async () => {
     const c = await jobs.queueCounts();

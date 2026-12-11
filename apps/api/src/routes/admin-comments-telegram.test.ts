@@ -6,7 +6,7 @@ import { db } from "../db/index.js";
 import { comments, posts } from "../db/schema.js";
 import { invalidateSettingsCache, saveSettings } from "../lib/settings.js";
 import { reconfigureBot } from "../telegram/client.js";
-import { createTestUser, type TestUser } from "../test/auth-test-helpers.js";
+import { createTestUser, type TestUser, TEST_ORIGIN } from "../test/auth-test-helpers.js";
 import { migrateTestDb } from "../test/migrate-test-db.js";
 
 const GROUP = -1009876543210;
@@ -41,14 +41,14 @@ function failNext(method: string) {
 function post(path: string, body?: unknown) {
   return app.request(path, {
     method: "POST",
-    headers: { cookie: admin.cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+    headers: { cookie: admin.cookie, origin: TEST_ORIGIN, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
 }
 function patch(path: string, body: unknown) {
   return app.request(path, {
     method: "PATCH",
-    headers: { cookie: admin.cookie, "content-type": "application/json" },
+    headers: { cookie: admin.cookie, origin: TEST_ORIGIN, "content-type": "application/json" },
     body: JSON.stringify(body),
   });
 }
@@ -201,7 +201,7 @@ describe("admin reply to a Telegram comment", () => {
     expect(banRes.status).toBe(409);
     expect(await calls("banChatMember")).toHaveLength(0);
 
-    const list = (await (await app.request(`/admin/comments?postId=${postId}&limit=100`, { headers: { cookie: admin.cookie } })).json()) as {
+    const list = (await (await app.request(`/admin/comments?postId=${postId}&limit=100`, { headers: { cookie: admin.cookie, origin: TEST_ORIGIN } })).json()) as {
       items: { id: string; canBan: boolean; authorIsAdmin: boolean; source: string }[];
     };
     const item = list.items.find((i) => i.id === reply!.id)!;

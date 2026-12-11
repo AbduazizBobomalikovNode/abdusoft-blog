@@ -3,7 +3,7 @@ import { eq, sql } from "drizzle-orm";
 import type { Hono } from "hono";
 import { AuditListResponseSchema, type AuditLogItem } from "@blog/shared";
 import { migrateTestDb } from "../test/migrate-test-db.js";
-import { createTestUser, type TestUser } from "../test/auth-test-helpers.js";
+import { createTestUser, type TestUser, TEST_ORIGIN } from "../test/auth-test-helpers.js";
 
 // `app` faqat migratsiyadan KEYIN dinamik import qilinadi (admin-roles.test.ts'dagi izohga qarang).
 let app: Hono;
@@ -18,7 +18,7 @@ async function req(path: string, cookie: string | null, init: RequestInit = {}) 
     ...init,
     headers: {
       ...(init.headers ?? {}),
-      ...(cookie ? { cookie } : {}),
+      ...(cookie ? { cookie, origin: TEST_ORIGIN } : {}),
       ...(init.body ? { "content-type": "application/json" } : {}),
     },
   });
@@ -224,7 +224,7 @@ describe("security-relevant admin actions are audited without secrets", () => {
   it("media upload, rename (alt) and delete", async () => {
     const form = new FormData();
     form.set("file", new File([new Uint8Array(TINY_PNG)], "t.png", { type: "image/png" }));
-    const uploaded = await app.request("/admin/media", { method: "POST", body: form, headers: { cookie: admin.cookie } });
+    const uploaded = await app.request("/admin/media", { method: "POST", body: form, headers: { cookie: admin.cookie, origin: TEST_ORIGIN } });
     expect(uploaded.status).toBe(201);
     const media = (await uploaded.json()) as { id: string };
     expect((await patch(`/admin/media/${media.id}`, admin.cookie, { alt: "Yangi tavsif" })).status).toBe(200);
