@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import type { Hono } from "hono";
 import { startMockTelegram } from "../../../scripts/mock-telegram.js";
 import { migrateTestDb } from "../../test/migrate-test-db.js";
-import { createTestUser, TEST_USER_PASSWORD, type TestUser } from "../../test/auth-test-helpers.js";
+import { createTestUser, TEST_USER_PASSWORD, type TestUser, TEST_ORIGIN } from "../../test/auth-test-helpers.js";
 import { API, callTool, connect, type Json } from "../../test/mcp-harness.js";
 
 vi.hoisted(() => {
@@ -29,7 +29,7 @@ const callAs = (tok: string, name: string, args: Record<string, unknown> = {}) =
 const webReq = (path: string, init: { method?: string; body?: unknown } = {}) =>
   app.request(`${API}${path}`, {
     method: init.method ?? "GET",
-    headers: { cookie: admin.cookie, ...(init.body !== undefined ? { "content-type": "application/json" } : {}) },
+    headers: { cookie: admin.cookie, origin: TEST_ORIGIN, ...(init.body !== undefined ? { "content-type": "application/json" } : {}) },
     body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
   });
 

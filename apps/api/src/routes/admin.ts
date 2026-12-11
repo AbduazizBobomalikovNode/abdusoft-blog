@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { csrf } from "hono/csrf";
 import { config } from "../config.js";
 import { loadDistributionModule } from "../lib/distribution/load-guard.js";
 import { rateLimitWrites } from "../lib/rate-limit-middleware.js";
@@ -15,6 +16,8 @@ import { adminStatsRoute } from "./admin-stats.js";
 import { adminTagsRoute } from "./admin-tags.js";
 import { adminTelegramRoute } from "./admin-telegram.js";
 
+const csrfGuard = csrf({ origin: config.WEB_ORIGIN });
+
 export const adminRoute = new Hono()
   // Yozuv so'rovlari (POST/PUT/PATCH/DELETE) IP bo'yicha cheklanadi — sessiya tekshiruvidan OLDIN,
   // shunda avtorizatsiyasiz urinishlar ham hisoblanadi. GET'lar cheklanmaydi.
@@ -26,6 +29,14 @@ export const adminRoute = new Hono()
       windowSeconds: config.ADMIN_WRITE_RATE_LIMIT_WINDOW_SECONDS,
     }),
   )
+  // CSRF: brauzerdagi "oddiy" (forma/text-plain/Content-Type'siz) yozuv so'rovlari faqat `WEB_ORIGIN`dan yoki same-origin'dan o'tadi.
+  // JSON so'rovlar CORS preflight orqali allaqachon himoyalangan. CSRF faqat brauzer o'zi qo'shadigan sessiya cookie'si bilan
+  // mumkin: cookie'siz so'rov (mobil ilovaning `Authorization: Bearer`i, curl, server-server) brauzer sessiyasini olib
+  // yurmaydi, shuning uchun tekshirilmaydi. Cookie bor har qanday so'rov (Origin'siz eski brauzer formasi ham) tekshiriladi.
+  .use("*", async (c, next) => {
+    if (!c.req.header("cookie")) return next();
+    return csrfGuard(c, next);
+  })
   // Staff ham o'zini tekshirishi kerak (admin panel shell'i rolga qarab
   // navigatsiyani filtrlaydi) — shu sabab "/me" admin+staff uchun ochiq,
   // qolgan hamma marshrut alohida rollarni o'zi belgilaydi.

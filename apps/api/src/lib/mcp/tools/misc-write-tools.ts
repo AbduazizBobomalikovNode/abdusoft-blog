@@ -315,7 +315,7 @@ export const banCommentAuthorTool = defineTool({
   title: "Ban a comment's author",
   description:
     U + "Ban the author of a comment: web commenters are blocked by device/IP fingerprint, Telegram commenters are banned from the discussion group; all their currently visible comments are hidden. " +
-    "Not available for comments without an identifiable author (the error says so). Lifting a ban is done in the web admin (Bloklar), not here. Use only on the owner's explicit instruction.",
+    "Not available for admin-authored comments or comments without an identifiable author (no device/IP trace, no Telegram user id; the error says so). Lifting a ban is done in the web admin (Bloklar), not here. Use only on the owner's explicit instruction.",
   scope: "comments:moderate",
   limit: "destructive",
   inputSchema: { id: commentId, reason: z.string().trim().max(500).optional().describe("Optional internal reason (kept in the ban list).") },

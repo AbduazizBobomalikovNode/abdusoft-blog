@@ -1,7 +1,7 @@
 import type { Context } from "hono";
 import { config, isProduction } from "../config.js";
 import { auth } from "./auth.js";
-import { AUTH_CLIENT_IP_HEADER } from "./auth-options.js";
+import { AUTH_CLIENT_IP_HEADER, AUTH_TOKEN_RESPONSE_HEADER, MOBILE_CLIENT_HEADER, MOBILE_CLIENT_VALUE } from "./auth-options.js";
 import { clientIp } from "./device.js";
 import { RESET_PAGE_PATH } from "./password-reset.js";
 import { consumeRateLimit } from "./rate-limit.js";
@@ -25,7 +25,7 @@ export async function handleAuthRequest(c: Context, request: Request = c.req.raw
   const headers = new Headers(request.headers);
   headers.set(AUTH_CLIENT_IP_HEADER, clientIp(c));
 
-  const res = await auth.handler(new Request(request, { headers }));
+  const res = guardAuthToken(request, await auth.handler(new Request(request, { headers })));
 
   if (res.status === 429 && !res.headers.has("Retry-After")) {
     const retryAfter = res.headers.get("X-Retry-After");
@@ -37,6 +37,31 @@ export async function handleAuthRequest(c: Context, request: Request = c.req.raw
   }
 
   return res;
+}
+
+/**
+ * Bearer plagin'i sessiya tokenini har bir sessiya cookie'si o'rnatilgan javobga `set-auth-token` sifatida qo'shadi va uni
+ * `Access-Control-Expose-Headers`ga yozadi. Brauzerda bu `httpOnly` cookie himoyasini bekor qilardi (XSS tokenni o'qiy olardi).
+ * Shu sabab: token faqat mobil ilova header'i bilan kelgan so'rovga qaytariladi, expose ro'yxatidan esa har doim olib tashlanadi
+ * (native ilovaga CORS kerak emas).
+ */
+export function guardAuthToken(request: Request, res: Response): Response {
+  const expose = res.headers.get("Access-Control-Expose-Headers");
+  const exposesToken = expose?.toLowerCase().includes(AUTH_TOKEN_RESPONSE_HEADER) ?? false;
+  const isMobile = request.headers.get(MOBILE_CLIENT_HEADER) === MOBILE_CLIENT_VALUE;
+  if (!exposesToken && (isMobile || !res.headers.has(AUTH_TOKEN_RESPONSE_HEADER))) return res;
+
+  const patched = new Response(res.body, res);
+  if (!isMobile) patched.headers.delete(AUTH_TOKEN_RESPONSE_HEADER);
+  if (expose) {
+    const rest = expose
+      .split(",")
+      .map((h) => h.trim())
+      .filter((h) => h && h.toLowerCase() !== AUTH_TOKEN_RESPONSE_HEADER);
+    if (rest.length > 0) patched.headers.set("Access-Control-Expose-Headers", rest.join(", "));
+    else patched.headers.delete("Access-Control-Expose-Headers");
+  }
+  return patched;
 }
 
 const RESET_LINK_OPEN_PATH = /^\/api\/auth\/reset-password\/[^/]+\/?$/;

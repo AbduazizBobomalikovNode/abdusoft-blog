@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { eq } from "drizzle-orm";
 import type { Hono } from "hono";
 import { migrateTestDb } from "../test/migrate-test-db.js";
-import { createTestUser, type TestUser } from "../test/auth-test-helpers.js";
+import { createTestUser, type TestUser, TEST_ORIGIN } from "../test/auth-test-helpers.js";
 
 vi.hoisted(() => {
   process.env.DISTRIBUTION_ENABLED = "true";
@@ -40,7 +40,7 @@ const GRAPH = "graph.facebook.com";
 async function call(path: string, cookie: string | null, init: { method?: string; body?: unknown } = {}) {
   return app.request(`/admin/distribution${path}`, {
     method: init.method ?? "GET",
-    headers: { ...(cookie ? { cookie } : {}), ...(init.body !== undefined ? { "content-type": "application/json" } : {}) },
+    headers: { ...(cookie ? { cookie, origin: TEST_ORIGIN } : {}), ...(init.body !== undefined ? { "content-type": "application/json" } : {}) },
     body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
     redirect: "manual",
   });

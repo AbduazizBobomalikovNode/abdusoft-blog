@@ -1,6 +1,7 @@
 import { serveStatic } from "@hono/node-server/serve-static";
-import { Hono } from "hono";
+import { Hono, type ErrorHandler } from "hono";
 import { cors } from "hono/cors";
+import { HTTPException } from "hono/http-exception";
 import { logger } from "hono/logger";
 import { secureHeaders } from "hono/secure-headers";
 import { config } from "./config.js";
@@ -18,6 +19,24 @@ import { tagsRoute } from "./routes/tags.js";
 import { mountTelegramWebhook } from "./telegram/bot.js";
 
 export const app = new Hono();
+
+/** Postgres `22P02` (invalid_text_representation, masalan noto'g'ri UUID) — drizzle xatoni `cause`ga o'raydi. */
+function isInvalidTextRepresentation(error: unknown): boolean {
+  for (let current: unknown = error, depth = 0; current && depth < 5; depth += 1) {
+    if ((current as { code?: unknown }).code === "22P02") return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
+export const appErrorHandler: ErrorHandler = (error, c) => {
+  if (error instanceof HTTPException) return error.getResponse();
+  if (isInvalidTextRepresentation(error)) return c.json({ error: "Noto'g'ri so'rov parametrlari" }, 400);
+  console.error(error);
+  return c.text("Internal Server Error", 500);
+};
+
+app.onError(appErrorHandler);
 
 app.use(logger());
 app.use(async (c, next) => {

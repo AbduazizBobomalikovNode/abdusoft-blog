@@ -1,5 +1,6 @@
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import { bearer } from "better-auth/plugins";
 import { config, isProduction } from "../config.js";
 import { db, fullSchema } from "../db/index.js";
 import { buildAuthAdvanced, buildAuthRateLimit } from "./auth-options.js";
@@ -64,8 +65,11 @@ export const auth = betterAuth({
   // Rate limit: IP faqat `lib/auth-handler.ts` qo'yadigan header'dan olinadi (TRUST_PROXY hisobga olinadi).
   rateLimit: buildAuthRateLimit(),
   advanced: buildAuthAdvanced(isProduction),
-  // Claude konnektori (MCP): faqat MCP_ENABLED=true bo'lganda. O'chiq bo'lsa plagin'lar ro'yxatga olinmaydi.
-  ...(config.MCP_ENABLED ? { plugins: mcpPlugins } : {}),
+  // Claude konnektori (MCP): faqat MCP_ENABLED=true bo'lganda. O'chiq bo'lsa ularning plagin'lari ro'yxatga olinmaydi.
+  // Bearer: mobil admin ilova `Authorization: Bearer <imzolangan sessiya tokeni>` bilan kiradi. `requireSignature` —
+  // faqat imzolangan (cookie qiymati bilan bir xil) token qabul qilinadi. Token javob header'ini faqat mobil so'rov
+  // oladi (`lib/auth-handler.ts` `guardAuthToken`).
+  plugins: [...mcpPlugins, bearer({ requireSignature: true })],
 });
 
 export type Auth = typeof auth;

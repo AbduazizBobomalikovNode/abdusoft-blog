@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { eq } from "drizzle-orm";
 import type { Hono } from "hono";
 import { migrateTestDb } from "../test/migrate-test-db.js";
-import { createTestUser, type TestUser } from "../test/auth-test-helpers.js";
+import { createTestUser, type TestUser, TEST_ORIGIN } from "../test/auth-test-helpers.js";
 
 vi.hoisted(() => {
   process.env.DISTRIBUTION_ENABLED = "true";
@@ -30,7 +30,7 @@ const LI_SECRET = "LI-CLIENT-SECRET-VALUE-123";
 async function call(path: string, cookie: string | null, init: { method?: string; body?: unknown } = {}) {
   return app.request(`/admin/distribution${path}`, {
     method: init.method ?? "GET",
-    headers: { ...(cookie ? { cookie } : {}), ...(init.body !== undefined ? { "content-type": "application/json" } : {}) },
+    headers: { ...(cookie ? { cookie, origin: TEST_ORIGIN } : {}), ...(init.body !== undefined ? { "content-type": "application/json" } : {}) },
     body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
     redirect: "manual",
   });
@@ -376,9 +376,9 @@ describe("post-level routes", () => {
 
 describe("GET /admin/me exposes the flag (so the web app needs no 404 probes)", () => {
   it("admin: distributionEnabled true; staff: unchanged (no field)", async () => {
-    const a = (await (await app.request("/admin/me", { headers: { cookie: admin.cookie } })).json()) as Record<string, unknown>;
+    const a = (await (await app.request("/admin/me", { headers: { cookie: admin.cookie, origin: TEST_ORIGIN } })).json()) as Record<string, unknown>;
     expect(a.distributionEnabled).toBe(true);
-    const st = (await (await app.request("/admin/me", { headers: { cookie: staff.cookie } })).json()) as Record<string, unknown>;
+    const st = (await (await app.request("/admin/me", { headers: { cookie: staff.cookie, origin: TEST_ORIGIN } })).json()) as Record<string, unknown>;
     expect(Object.keys(st).sort()).toEqual(["email", "id", "name", "role"]);
   });
 });

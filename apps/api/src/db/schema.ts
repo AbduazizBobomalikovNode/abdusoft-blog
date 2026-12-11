@@ -176,6 +176,12 @@ export const comments = pgTable(
   (table) => [
     index("comments_post_path_idx").on(table.postId, table.path),
     uniqueIndex("comments_tg_chat_message_idx").on(table.tgChatId, table.tgMessageId),
+    // Admin "Fikrlar" ro'yxati: status bo'yicha filtr + yangi-eskilik tartibi, ota-bola va muallif/Telegram foydalanuvchi qidiruvlari.
+    index("comments_status_created_idx").on(table.status, table.createdAt.desc()),
+    index("comments_created_idx").on(table.createdAt.desc()),
+    index("comments_parent_idx").on(table.parentId),
+    index("comments_author_token_idx").on(table.authorTokenHash).where(sql`${table.authorTokenHash} is not null`),
+    index("comments_tg_user_idx").on(table.tgUserId).where(sql`${table.tgUserId} is not null`),
   ],
 );
 
