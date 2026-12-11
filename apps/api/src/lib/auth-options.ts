@@ -6,6 +6,16 @@ import { config } from "../config.js";
 export const AUTH_CLIENT_IP_HEADER = "x-blog-client-ip";
 
 /**
+ * Mobil admin ilova (native Android) so'rovlarini belgilaydigan header. Bearer plagin'i sessiya tokenini
+ * `set-auth-token` javob header'ida beradi; u FAQAT shu header `MOBILE_CLIENT_VALUE` bilan kelgan so'rovga
+ * qaytariladi (`lib/auth-handler.ts`). Brauzer javoblarida token header'i bo'lmaydi va hech qachon
+ * `Access-Control-Expose-Headers`ga qo'shilmaydi, shuning uchun sahifadagi JS uni o'qiy olmaydi.
+ */
+export const MOBILE_CLIENT_HEADER = "x-abdusoft-client";
+export const MOBILE_CLIENT_VALUE = "android-admin";
+export const AUTH_TOKEN_RESPONSE_HEADER = "set-auth-token";
+
+/**
  * Brute-force'dan himoya qilinadigan Better Auth endpoint'lari. Har biri o'z
  * hisobiga ega (kalit — `IP|path`). `/sign-in/social` (GitHub OAuth boshlash)
  * ataylab kiritilmagan — u Better Auth'ning standart qoidasi bilan qoladi.

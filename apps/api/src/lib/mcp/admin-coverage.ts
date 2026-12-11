@@ -112,6 +112,7 @@ export const ADMIN_ROUTE_TOOLS: Readonly<Record<string, readonly string[]>> = {
 };
 
 export const ADMIN_ROUTE_EXCLUSIONS: Readonly<Record<string, string>> = {
+  "GET /admin/comments/posts": "Panel filtridagi post tanlagich uchun izohi bor postlar ro'yxati. Konnektor list_posts va list_comments(post_id) bilan bir xil ishni qiladi.",
   "GET /admin/posts/mine/summary": "Xodim (staff) o'z postlari hisoblagichlari uchun panel paneli. Konnektor egasi sifatida ishlaydi; list_posts va get_stats_summary shuni qoplaydi.",
   "POST /admin/telegram/test": "Egasining Telegram admin chatiga sinov xabari yuboradi (tashqi yon ta'sir, yagona foydasi - sozlamani qo'lda tekshirish). Panelda qoladi.",
   "POST /admin/settings/generate-secret": "Tasodifiy MAXFIY kalit hosil qilib QAYTARADI. Maxfiy qiymat hech qachon vosita natijasiga tushmasligi shart.",

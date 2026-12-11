@@ -1,18 +1,21 @@
 import { headers } from "next/headers";
+import Link from "next/link";
 import type { Metadata } from "next";
+import { TriangleAlert } from "lucide-react";
 import { CommentFilters } from "@/components/admin/comment-filters";
-import { CommentStatusTabs } from "@/components/admin/comment-status-tabs";
-import { CommentsTable } from "@/components/admin/comments-table";
+import { CommentsFeed } from "@/components/admin/comments-feed";
+import { EmptyState } from "@/components/admin/empty-state";
+import { Button } from "@/components/ui/button";
 import { PaginationNav } from "@/components/pagination-nav";
+import { commentsHref, hasActiveFilters, type StatusTab } from "@/lib/admin-comments";
 import { requireAdminPage } from "@/lib/admin-guard";
-import { getAdminComments, getAdminPosts } from "@/lib/api";
+import { getAdminCommentPosts, getAdminComments } from "@/lib/api";
 
 export const metadata: Metadata = { title: "Fikrlar" };
 
 const STATUS_VALUES = ["all", "pending", "visible", "hidden", "deleted"] as const;
-type StatusFilter = (typeof STATUS_VALUES)[number];
 
-function isStatusFilter(value: string | undefined): value is StatusFilter {
+function isStatusFilter(value: string | undefined): value is StatusTab {
   return !!value && (STATUS_VALUES as readonly string[]).includes(value);
 }
 
@@ -47,24 +50,41 @@ export default async function AdminCommentsPage({
 
   const [data, postsData] = await Promise.all([
     getAdminComments({ status, source, postId, q, from, to, page, limit: 20 }, cookie),
-    getAdminPosts({ status: "all", limit: 100 }, cookie),
+    getAdminCommentPosts(cookie),
   ]);
 
-  const items = data?.items ?? [];
-  const counts = data?.counts ?? { all: 0, pending: 0, visible: 0, hidden: 0, deleted: 0 };
+  const posts = postsData?.items ?? [];
   const sourceCounts = data?.sourceCounts ?? { all: 0, web: 0, telegram: 0 };
-  const posts = (postsData?.items ?? []).map((post) => ({ id: post.id, title: post.title }));
+  const query = { status, source, postId, q, from, to };
 
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-semibold tracking-tight">Fikrlar</h1>
-        <CommentFilters posts={posts} status={status} source={source} postId={postId} q={q} from={from} to={to} sourceCounts={sourceCounts} />
+        <CommentFilters posts={posts} query={query} sourceCounts={sourceCounts} />
       </div>
 
-      <CommentStatusTabs active={status} counts={counts} source={source} postId={postId} q={q} from={from} to={to} />
-
-      <CommentsTable initialItems={items} />
+      {data ? (
+        <div className="max-w-3xl">
+          <CommentsFeed
+            initialItems={data.items}
+            initialCounts={data.counts}
+            query={query}
+            tab={status}
+            filtersActive={hasActiveFilters(query)}
+          />
+        </div>
+      ) : (
+        <EmptyState
+          icon={TriangleAlert}
+          message="Fikrlarni yuklab bo'lmadi. Server bilan aloqa yo'q yoki xatolik yuz berdi."
+          action={
+            <Button asChild variant="outline" size="sm">
+              <Link href={commentsHref({ ...query, page })}>Qayta urinish</Link>
+            </Button>
+          }
+        />
+      )}
 
       {data ? (
         <PaginationNav

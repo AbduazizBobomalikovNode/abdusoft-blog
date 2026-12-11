@@ -282,9 +282,13 @@ export async function nextCommentPath(
     ? and(eq(comments.postId, postId), eq(comments.parentId, parent.id))
     : and(eq(comments.postId, postId), isNull(comments.parentId));
 
-  const [row] = await db.select({ count: sql<number>`count(*)::int` }).from(comments).where(whereClause);
+  // count + 1 emas: qattiq o'chirishdan keyin takroriy path chiqmasligi uchun aka-uka izohlarning oxirgi segmenti maksimumi + 1.
+  const [row] = await db
+    .select({ maxSeq: sql<number>`coalesce(max(regexp_replace(${comments.path}, '^.*[.]', '')::int), 0)::int` })
+    .from(comments)
+    .where(whereClause);
 
-  const seq = String((row?.count ?? 0) + 1).padStart(PATH_SEGMENT_WIDTH, "0");
+  const seq = String((row?.maxSeq ?? 0) + 1).padStart(PATH_SEGMENT_WIDTH, "0");
   return {
     path: parent ? `${parent.path}.${seq}` : seq,
     depth: parent ? parent.depth + 1 : 0,

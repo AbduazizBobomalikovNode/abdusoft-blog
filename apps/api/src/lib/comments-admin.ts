@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { GrammyError } from "grammy";
 import { db } from "../db/index.js";
 import { bannedDevices, comments, posts } from "../db/schema.js";
@@ -34,15 +34,22 @@ export interface CommentRow {
   tgChatId: number | null;
   tgMessageId: number | null;
   tgUserId: number | null;
+  /** Muallif admin foydalanuvchimi (admin javoblari bloklanmaydi). */
+  authorIsAdmin: boolean;
 }
 
 export async function loadCommentRow(id: string): Promise<CommentRow | null> {
-  const [row] = await db.select().from(comments).where(eq(comments.id, id)).limit(1);
-  return row ?? null;
+  const [row] = await db
+    .select({ comment: comments, role: user.role })
+    .from(comments)
+    .leftJoin(user, eq(comments.authorUserId, user.id))
+    .where(eq(comments.id, id))
+    .limit(1);
+  return row ? { ...row.comment, authorIsAdmin: row.role === "admin" } : null;
 }
 
 /** TG-manbali izoh uchun guruhdagi xabarni o'chirishga urinadi — muvaffaqiyatsizlik jimgina log qilinadi, DB amaliga ta'sir qilmaydi. */
-async function deleteTelegramMessageForComment(comment: CommentRow): Promise<void> {
+async function deleteTelegramMessageForComment(comment: Pick<CommentRow, "id" | "source" | "tgChatId" | "tgMessageId">): Promise<void> {
   if (comment.source !== "telegram" || !comment.tgChatId || !comment.tgMessageId || !bot) return;
   try {
     await bot.api.deleteMessage(comment.tgChatId, comment.tgMessageId);
@@ -71,6 +78,47 @@ export async function setCommentStatus(
   return { ...comment, status };
 }
 
+const TELEGRAM_DELETE_CONCURRENCY = 4;
+
+/**
+ * Ko'p izohning holatini BIR UPDATE bilan o'zgartiradi (ommaviy moderatsiya). Telegram manbali izohlar yashirilsa/o'chirilsa,
+ * guruhdagi xabarlar ko'pi bilan 4 ta parallel so'rov bilan o'chiriladi; `recountPostComments` har bir post uchun bir marta chaqiriladi.
+ * Mavjud bo'lmagan id'lar e'tiborsiz qoldiriladi; qaytgan har bir element o'zgarishdan OLDINGI holatni (`previousStatus`) ham beradi.
+ */
+export async function setCommentStatusMany(
+  ids: string[],
+  status: "visible" | "hidden" | "deleted",
+): Promise<(Omit<CommentRow, "authorIsAdmin"> & { previousStatus: CommentRow["status"] })[]> {
+  const uniqueIds = [...new Set(ids)];
+  if (uniqueIds.length === 0) return [];
+
+  const before = await db.select().from(comments).where(inArray(comments.id, uniqueIds));
+  if (before.length === 0) return [];
+  const previous = new Map(before.map((row) => [row.id, row]));
+
+  const updatedRows = await db
+    .update(comments)
+    .set({ status, deletedAt: status === "deleted" ? new Date() : null })
+    .where(inArray(comments.id, uniqueIds))
+    .returning();
+
+  const updated = updatedRows.flatMap(({ id }) => {
+    const row = previous.get(id);
+    return row ? [{ ...row, previousStatus: row.status, status }] : [];
+  });
+
+  if (status === "hidden" || status === "deleted") {
+    const telegramRows = updated.filter((row) => row.source === "telegram");
+    for (let i = 0; i < telegramRows.length; i += TELEGRAM_DELETE_CONCURRENCY) {
+      await Promise.all(telegramRows.slice(i, i + TELEGRAM_DELETE_CONCURRENCY).map(deleteTelegramMessageForComment));
+    }
+  }
+
+  const postIds = [...new Set(updated.map((row) => row.postId))];
+  await Promise.all(postIds.map((postId) => recountPostComments(postId)));
+  return updated;
+}
+
 export async function deleteCommentCascade(id: string): Promise<CommentRow | null> {
   const comment = await loadCommentRow(id);
   if (!comment) return null;
@@ -95,9 +143,15 @@ export async function deleteCommentCascade(id: string): Promise<CommentRow | nul
 /**
  * Muallifni bloklash mumkinmi? Telegram izohlarida `tg_user_id` bo'lishi shart —
  * kanal/anonim admin nomidan yozilgan yoki botning o'z javoblarida u yo'q (bloklab bo'lmaydi).
+ * Web izohlarda admin muallifni bloklab bo'lmaydi, qolganlarida esa qurilma tokeni yoki IP xesh kerak
+ * (ikkalasi ham yo'q bo'lsa `banned_devices` qatori hech kimni to'smaydi).
  */
-export function isBanAvailable(comment: Pick<CommentRow, "source" | "tgUserId">): boolean {
-  return comment.source !== "telegram" || Boolean(comment.tgUserId);
+export function isBanAvailable(
+  comment: Pick<CommentRow, "source" | "tgUserId"> & Partial<Pick<CommentRow, "authorTokenHash" | "ipHash" | "authorIsAdmin">>,
+): boolean {
+  if (comment.source === "telegram") return Boolean(comment.tgUserId);
+  if (comment.authorIsAdmin) return false;
+  return Boolean(comment.authorTokenHash || comment.ipHash);
 }
 
 export async function banCommentAuthor(id: string, reason?: string): Promise<CommentRow | null> {
@@ -134,6 +188,9 @@ export async function banCommentAuthor(id: string, reason?: string): Promise<Com
 
     return comment;
   }
+
+  // Himoya: aniqlanadigan hech narsa yo'q (yoki admin) — bo'sh `banned_devices` qatori qo'shilmaydi (chaqiruvchilar oldindan `isBanAvailable` tekshiradi).
+  if (!isBanAvailable(comment)) return null;
 
   await db.insert(bannedDevices).values({
     deviceHash: comment.authorTokenHash,
