@@ -1291,6 +1291,19 @@ export const AdminCommentItemSchema = z.object({
   canBan: z.boolean(),
   /** Tuzatishdan oldingi admin javobi (web manbali, ota izohi Telegram'da) — "Telegramga yuborish" mumkin. */
   canSendToTelegram: z.boolean(),
+  /** Javob bo'lsa: ota izoh konteksti (excerpt `body`dan olinadi, oddiy matn, 200 belgigacha). */
+  parent: z
+    .object({
+      id: z.string(),
+      authorName: z.string(),
+      excerpt: z.string(),
+      status: AdminCommentStatusSchema,
+    })
+    .nullable(),
+  /** Bevosita javoblar soni (barcha statuslar). */
+  replyCount: z.number(),
+  /** Bevosita javoblar orasida admin javobi bormi. */
+  hasAdminReply: z.boolean(),
 });
 export type AdminCommentItem = z.infer<typeof AdminCommentItemSchema>;
 
@@ -1334,10 +1347,31 @@ export const AdminCommentUpdateBodySchema = z.object({
 export type AdminCommentUpdateBody = z.infer<typeof AdminCommentUpdateBodySchema>;
 
 export const AdminCommentBulkBodySchema = z.object({
-  ids: z.array(z.string()).min(1),
+  ids: z.array(z.string().uuid()).min(1).max(100),
   status: z.union([z.literal("visible"), z.literal("hidden"), z.literal("deleted")]),
 });
 export type AdminCommentBulkBody = z.infer<typeof AdminCommentBulkBodySchema>;
+
+/** `GET /admin/comments/posts`: izohi bor postlar (filtrdagi combobox uchun). */
+export const AdminCommentPostOptionSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  total: z.number(),
+  pending: z.number(),
+});
+export type AdminCommentPostOption = z.infer<typeof AdminCommentPostOptionSchema>;
+
+export const AdminCommentPostsResponseSchema = z.object({
+  items: z.array(AdminCommentPostOptionSchema),
+});
+export type AdminCommentPostsResponse = z.infer<typeof AdminCommentPostsResponseSchema>;
+
+/** `POST /admin/comments/:id/reply` javobi: yaratilgan javob ro'yxat elementi ko'rinishida. */
+export const AdminCommentReplyResponseSchema = z.object({
+  id: z.string(),
+  item: AdminCommentItemSchema,
+});
+export type AdminCommentReplyResponse = z.infer<typeof AdminCommentReplyResponseSchema>;
 
 export const AdminCommentReplyBodySchema = z.object({
   body: z.string().min(1).max(4000),

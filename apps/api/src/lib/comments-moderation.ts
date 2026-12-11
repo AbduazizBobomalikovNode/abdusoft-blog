@@ -28,7 +28,7 @@ export async function moderateComment(
     entityType: "comment",
     entityId: id,
     summary: `Izoh holati o'zgardi: ${status}`,
-    meta: { status, postId: updated.postId, ...extraMeta },
+    meta: { status, postId: updated.postId, previousStatus: before?.status ?? "unknown", ...extraMeta },
   });
   return ok({ postId: updated.postId, previousStatus: before?.status ?? "unknown" });
 }
@@ -50,7 +50,12 @@ export async function banCommenter(actor: Actor, id: string, reason?: string): P
   const target = await loadCommentRow(id);
   if (!target) return fail("not_found", "Topilmadi");
   if (!isBanAvailable(target)) {
-    return fail("conflict", "Bu izoh muallifini bloklab bo'lmaydi (Telegram foydalanuvchi id'si yo'q)");
+    const message = target.authorIsAdmin
+      ? "Admin izohi muallifini bloklab bo'lmaydi"
+      : target.source === "telegram"
+        ? "Bu izoh muallifini bloklab bo'lmaydi (Telegram foydalanuvchi id'si yo'q)"
+        : "Bu izoh muallifini bloklab bo'lmaydi (qurilma yoki IP izi saqlanmagan)";
+    return fail("conflict", message);
   }
   const banned = await banCommentAuthor(id, reason);
   if (!banned) return fail("not_found", "Topilmadi");

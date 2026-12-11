@@ -325,6 +325,25 @@ describe("nextCommentPath", () => {
   });
 });
 
+describe("nextCommentPath — qattiq o'chirishdan keyin", () => {
+  it("uses max sibling index + 1, so a hard delete cannot produce a duplicate path", async () => {
+    const postId = await createPost("path-post-gap");
+    const a = await addComment({ postId, path: "000001", depth: 0, authorName: "A" });
+    await addComment({ postId, path: "000002", depth: 0, authorName: "B" });
+    await db.delete(comments).where(eq(comments.id, a));
+
+    // count + 1 bo'lganda "000002" qaytib, takror bo'lardi.
+    expect(await nextCommentPath(postId, null)).toEqual({ path: "000003", depth: 0 });
+
+    const parentId = await addComment({ postId, path: "000009", depth: 0, authorName: "P" });
+    await addComment({ postId, parentId, path: "000009.000004", depth: 1, authorName: "C1" });
+    expect(await nextCommentPath(postId, { id: parentId, path: "000009", depth: 0 })).toEqual({
+      path: "000009.000005",
+      depth: 1,
+    });
+  });
+});
+
 describe("recountPostComments", () => {
   it("counts only visible comments and writes the total onto the post row", async () => {
     const postId = await createPost("recount-post");

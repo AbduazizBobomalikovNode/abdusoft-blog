@@ -3,7 +3,7 @@ import { and, desc, eq } from "drizzle-orm";
 import type { Hono } from "hono";
 import { markdownToDoc, PostConflictResponseSchema } from "@blog/shared";
 import { migrateTestDb } from "../../test/migrate-test-db.js";
-import { createTestUser, TEST_USER_PASSWORD, type TestUser } from "../../test/auth-test-helpers.js";
+import { createTestUser, TEST_USER_PASSWORD, type TestUser, TEST_ORIGIN } from "../../test/auth-test-helpers.js";
 import { API, callTool, connect, mcpCall, type Json } from "../../test/mcp-harness.js";
 
 vi.hoisted(() => {
@@ -42,7 +42,7 @@ const fails = async (name: string, args: Record<string, unknown>, code: string) 
 async function adminApi(path: string, init: { method?: string; body?: unknown; cookie?: string } = {}) {
   return app.request(`${API}${path}`, {
     method: init.method ?? "GET",
-    headers: { cookie: init.cookie ?? admin.cookie, ...(init.body !== undefined ? { "content-type": "application/json" } : {}) },
+    headers: { cookie: init.cookie ?? admin.cookie, origin: TEST_ORIGIN, ...(init.body !== undefined ? { "content-type": "application/json" } : {}) },
     body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
   });
 }
@@ -474,10 +474,10 @@ describe("state transitions, dry runs and trash", () => {
 describe("staff review flow", () => {
   it("approves a staff-authored post in review, or sends it back with a note", async () => {
     const mk = async (title: string) => {
-      const c = await app.request(`${API}/admin/posts`, { method: "POST", headers: { cookie: staff.cookie, "content-type": "application/json" }, body: JSON.stringify({ title }) });
+      const c = await app.request(`${API}/admin/posts`, { method: "POST", headers: { cookie: staff.cookie, origin: TEST_ORIGIN, "content-type": "application/json" }, body: JSON.stringify({ title }) });
       const { id } = (await c.json()) as { id: string };
-      await app.request(`${API}/admin/posts/${id}`, { method: "PATCH", headers: { cookie: staff.cookie, "content-type": "application/json" }, body: JSON.stringify({ contentJson: markdownToDoc("## Xodim\n\nXodim yozgan yetarlicha uzun matn.").doc, slug: `xodim-${title.toLowerCase().replace(/\W+/g, "-")}` }) });
-      const sub = await app.request(`${API}/admin/posts/${id}/submit`, { method: "POST", headers: { cookie: staff.cookie } });
+      await app.request(`${API}/admin/posts/${id}`, { method: "PATCH", headers: { cookie: staff.cookie, origin: TEST_ORIGIN, "content-type": "application/json" }, body: JSON.stringify({ contentJson: markdownToDoc("## Xodim\n\nXodim yozgan yetarlicha uzun matn.").doc, slug: `xodim-${title.toLowerCase().replace(/\W+/g, "-")}` }) });
+      const sub = await app.request(`${API}/admin/posts/${id}/submit`, { method: "POST", headers: { cookie: staff.cookie, origin: TEST_ORIGIN } });
       expect(sub.status).toBe(200);
       return id;
     };

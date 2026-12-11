@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import type { Hono } from "hono";
 import { migrateTestDb } from "../../test/migrate-test-db.js";
-import { createTestUser, TEST_USER_PASSWORD, type TestUser } from "../../test/auth-test-helpers.js";
+import { createTestUser, TEST_USER_PASSWORD, type TestUser, TEST_ORIGIN } from "../../test/auth-test-helpers.js";
 import { API, callTool, connect, mcpCall, type Json } from "../../test/mcp-harness.js";
 
 vi.hoisted(() => {
@@ -39,7 +39,7 @@ const docA = {
 async function api(path: string, init: { method?: string; body?: unknown } = {}) {
   return app.request(`${API}${path}`, {
     method: init.method ?? "GET",
-    headers: { cookie: admin.cookie, ...(init.body !== undefined ? { "content-type": "application/json" } : {}) },
+    headers: { cookie: admin.cookie, origin: TEST_ORIGIN, ...(init.body !== undefined ? { "content-type": "application/json" } : {}) },
     body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
   });
 }

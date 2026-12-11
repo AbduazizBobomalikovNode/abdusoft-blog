@@ -11,6 +11,8 @@ import type {
   RestoreRevisionResponse,
   TrashListResponse,
   AdminCommentListResponse,
+  AdminCommentPostsResponse,
+  AdminCommentReplyResponse,
   AdminPostDetail,
   BansListResponse,
   ChannelMode,
@@ -435,6 +437,8 @@ export const adminApi = {
     return adminJson<AdminCommentListResponse>(`/admin/comments?${search.toString()}`);
   },
 
+  getCommentPosts: () => adminJson<AdminCommentPostsResponse>("/admin/comments/posts"),
+
   updateCommentStatus: (id: string, status: "visible" | "hidden" | "deleted") =>
     adminJson<{ ok: true }>(`/admin/comments/${id}`, { method: "PATCH", ...jsonBody({ status }) }),
 
@@ -445,7 +449,7 @@ export const adminApi = {
     }),
 
   replyToComment: (id: string, body: string) =>
-    adminJson<{ id: string }>(`/admin/comments/${id}/reply`, { method: "POST", ...jsonBody({ body }) }),
+    adminJson<AdminCommentReplyResponse>(`/admin/comments/${id}/reply`, { method: "POST", ...jsonBody({ body }) }),
 
   sendCommentToTelegram: (id: string) =>
     adminJson<{ ok: true; id: string }>(`/admin/comments/${id}/send-to-telegram`, { method: "POST" }),

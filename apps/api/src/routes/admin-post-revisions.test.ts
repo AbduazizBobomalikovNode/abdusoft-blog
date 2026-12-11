@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import type { Hono } from "hono";
 import { PostRevisionListResponseSchema, PostRevisionSchema } from "@blog/shared";
 import { migrateTestDb } from "../test/migrate-test-db.js";
-import { createTestUser, type TestUser } from "../test/auth-test-helpers.js";
+import { createTestUser, type TestUser, TEST_ORIGIN } from "../test/auth-test-helpers.js";
 
 let app: Hono;
 let admin: TestUser;
@@ -14,7 +14,7 @@ async function req(path: string, cookie: string | null, init: RequestInit = {}) 
     ...init,
     headers: {
       ...(init.headers ?? {}),
-      ...(cookie ? { cookie } : {}),
+      ...(cookie ? { cookie, origin: TEST_ORIGIN } : {}),
       ...(init.body ? { "content-type": "application/json" } : {}),
     },
   });

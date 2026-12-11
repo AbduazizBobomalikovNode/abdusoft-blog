@@ -11,7 +11,7 @@ import { invalidateSettingsCache, saveSettings } from "../lib/settings.js";
 import { reconfigureBot } from "../telegram/client.js";
 import { registerTelegramPublishing } from "../telegram/publish.js";
 import { migrateTestDb } from "../test/migrate-test-db.js";
-import { createTestUser, type TestUser } from "../test/auth-test-helpers.js";
+import { createTestUser, type TestUser, TEST_ORIGIN } from "../test/auth-test-helpers.js";
 import { eq } from "drizzle-orm";
 
 let MOCK_ROOT = "";
@@ -57,7 +57,7 @@ async function req(path: string, cookie: string | null, init: RequestInit = {}) 
     ...init,
     headers: {
       ...(init.headers ?? {}),
-      ...(cookie ? { cookie } : {}),
+      ...(cookie ? { cookie, origin: TEST_ORIGIN } : {}),
       ...(init.body ? { "content-type": "application/json" } : {}),
     },
   });

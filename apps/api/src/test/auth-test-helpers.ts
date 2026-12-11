@@ -25,6 +25,9 @@ const testAuth = betterAuth({
   },
 });
 
+/** Brauzer admin so'rovlari yuboradigan `Origin` (admin CSRF himoyasi shuni talab qiladi). Cookie bilan birga yuboring. */
+export const TEST_ORIGIN = config.WEB_ORIGIN;
+
 /** `createTestUser` yaratgan foydalanuvchilarning paroli (haqiqiy sign-in testlari uchun). */
 export const TEST_USER_PASSWORD = "test-password-123456";
 

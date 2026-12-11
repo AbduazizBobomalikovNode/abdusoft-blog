@@ -11,7 +11,7 @@ import { uploadsDir } from "../lib/media/store.js";
 import { invalidateSettingsCache, saveSettings } from "../lib/settings.js";
 import { initTelegram } from "./bot.js";
 import { migrateTestDb } from "../test/migrate-test-db.js";
-import { createTestUser, type TestUser } from "../test/auth-test-helpers.js";
+import { createTestUser, type TestUser, TEST_ORIGIN } from "../test/auth-test-helpers.js";
 
 // 1x1 shaffof PNG — sharp bemalol JPEG'ga aylantira oladigan minimal haqiqiy rasm (🖼 rejim sinovi uchun).
 const TINY_PNG = Buffer.from(
@@ -52,7 +52,7 @@ async function req(path: string, cookie: string | null, init: RequestInit = {}) 
     ...init,
     headers: {
       ...(init.headers ?? {}),
-      ...(cookie ? { cookie } : {}),
+      ...(cookie ? { cookie, origin: TEST_ORIGIN } : {}),
       ...(init.body ? { "content-type": "application/json" } : {}),
     },
   });

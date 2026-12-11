@@ -1,5 +1,6 @@
 import {
   AdminCommentListResponseSchema,
+  AdminCommentPostsResponseSchema,
   AuditListResponseSchema,
   TrashListResponseSchema,
   AdminPostDetailSchema,
@@ -26,6 +27,7 @@ import {
   TagWithCountSchema,
   TelegramStatusSchema,
   type AdminCommentListResponse,
+  type AdminCommentPostsResponse,
   type DistributionSettingsResponse,
   type AuditListResponse,
   type TrashListResponse,
@@ -328,6 +330,16 @@ export async function getSite(): Promise<PublicSite | null> {
 export async function getPostStats(slug: string): Promise<PostStats | null> {
   const res = await apiFetch(`/posts/${encodeURIComponent(slug)}/stats`, { cache: "no-store" });
   return parseJson(res, PostStatsSchema);
+}
+
+/** Izohi bor postlar (kutilayotganlar soni bo'yicha tartiblangan) — filtr combobox uchun. */
+export async function getAdminCommentPosts(cookieHeader: string | null): Promise<AdminCommentPostsResponse | null> {
+  const res = await apiFetch("/admin/comments/posts", {
+    cache: "no-store",
+    headers: authHeaders(cookieHeader),
+  });
+
+  return parseJson(res, AdminCommentPostsResponseSchema);
 }
 
 export async function getAdminComments(

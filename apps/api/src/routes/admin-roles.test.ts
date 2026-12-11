@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import type { Hono } from "hono";
+import { config } from "../config.js";
 import { migrateTestDb } from "../test/migrate-test-db.js";
 import { createTestUser, type TestUser } from "../test/auth-test-helpers.js";
 
@@ -14,6 +15,8 @@ async function req(path: string, cookie: string | null, init: RequestInit = {}) 
     ...init,
     headers: {
       ...(init.headers ?? {}),
+      // CSRF (`hono/csrf`) bodysiz yozuvlarni faqat `WEB_ORIGIN`dan o'tkazadi — brauzer ham shuni yuboradi.
+      origin: config.WEB_ORIGIN,
       ...(cookie ? { cookie } : {}),
       ...(init.body ? { "content-type": "application/json" } : {}),
     },
@@ -80,6 +83,21 @@ describe("role guard matrix — staff gets 403 on admin-only routes", () => {
   ] as const)("%s %s -> 403 for staff", async (method, path) => {
     const res = await req(path, staffA.cookie, { method, body: method === "POST" ? JSON.stringify({ name: "x" }) : undefined });
     expect(res.status).toBe(403);
+  });
+
+  it("staff cannot PATCH/DELETE/reply/bulk/ban comments or lift bans", async () => {
+    const id = "00000000-0000-4000-8000-000000000000";
+    expect((await patchJson(`/admin/comments/${id}`, staffA.cookie, { status: "hidden" })).status).toBe(403);
+    expect((await del(`/admin/comments/${id}`, staffA.cookie)).status).toBe(403);
+    expect((await postJson(`/admin/comments/${id}/reply`, staffA.cookie, { body: "x" })).status).toBe(403);
+    expect((await postJson("/admin/comments/bulk", staffA.cookie, { ids: [id], status: "hidden" })).status).toBe(403);
+    expect((await postJson(`/admin/comments/${id}/ban`, staffA.cookie, {})).status).toBe(403);
+    expect((await postJson(`/admin/comments/${id}/send-to-telegram`, staffA.cookie)).status).toBe(403);
+    expect((await del(`/admin/bans/${id}`, staffA.cookie)).status).toBe(403);
+    expect((await getJson("/admin/comments/posts", staffA.cookie)).status).toBe(403);
+    // Admin uchun xuddi shu marshrutlar mavjud (404 — izoh yo'q), ya'ni 403 rol tufayli edi.
+    expect((await patchJson(`/admin/comments/${id}`, admin.cookie, { status: "hidden" })).status).toBe(404);
+    expect((await del(`/admin/bans/${id}`, admin.cookie)).status).toBe(200);
   });
 
   it("staff cannot create/update/delete tags, only list them", async () => {
