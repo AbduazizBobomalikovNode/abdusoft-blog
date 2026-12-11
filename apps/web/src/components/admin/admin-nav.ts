@@ -4,6 +4,7 @@ import {
   LayoutDashboard,
   MessageSquare,
   Plug,
+  Smartphone,
   ScrollText,
   Settings,
   ShieldBan,
@@ -31,6 +32,7 @@ export const ADMIN_NAV_ITEMS: AdminNavItem[] = [
   { href: "/admin/xodimlar", label: "Xodimlar", icon: Users, roles: ["admin"] },
   { href: "/admin/jurnal", label: "Jurnal", icon: ScrollText, roles: ["admin"] },
   { href: "/admin/ulangan-ilovalar", label: "Ulangan ilovalar", icon: Plug, roles: ["admin"] },
+  { href: "/admin/qurilma", label: "Qurilmani ulash", icon: Smartphone, roles: ["admin"] },
   { href: "/admin/sozlamalar", label: "Sozlamalar", icon: Settings, roles: ["admin"] },
 ];
 

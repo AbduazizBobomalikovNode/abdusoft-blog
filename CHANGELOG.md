@@ -6,6 +6,12 @@
 
 ### O'zbekcha
 
+**Android admin ilova: qurilma kodi bilan parolsiz kirish (API + web)**
+- RFC 8628 "device code": ilova `POST /api/auth/device/code` bilan 8 belgili kod (`XXXX-XXXX`, 10 daqiqa) oladi, admin `/admin/qurilma` sahifasida tasdiqlaydi yoki rad etadi, ilova `/device/token` orqali imzolangan bearer tokenni `set-auth-token` header'ida oladi (javob tanasida xom token yo'q).
+- Himoya: faqat mobil header bilan; tasdiqlash/rad etish faqat `admin` roli (cookie bilan yozuv `WEB_ORIGIN`dan), berish paytida admin ekani qayta tekshiriladi; kod bir martalik; rate limit; tasdiqlash/rad etish audit jurnalida (faqat kod prefiksi). Admin menyusida "Qurilmani ulash".
+- Anti-phishing (RFC 8628 5.4): sahifa kodni `?code=` dan to'ldirmaydi (`verification_uri_complete` kodsiz); tasdiqlashdan oldin so'rov IP/qurilma/vaqti va ogohlantirish ko'rsatiladi; tasdiqlash faqat cookie sessiyasi + `Origin = WEB_ORIGIN` bilan (bearer va brauzer navigatsiyasi rad etiladi); tasdiqlangach Telegram xabari; `device.token_issued` audit.
+- Additiv migratsiya `0028_device_codes` (`device_code` jadvali, so'rov IP/UA/vaqt ustunlari). Batafsil: `docs/device-login.md`.
+
 **Tarqatish: X media — rasmlar, chunked video, havola javobi — 4-faza A qism (shared + API + web + Claude)**
 - X: `options.media` `images` (2..4 rasm, kesilmaydi, har biri ≤ 5 MB; bitta tvitda `media_ids`) va `video` (postning asosiy videosi: INIT → APPEND (4 MiB bo'laklar) → FINALIZE → STATUS polling; baytlar R2'dan `Range` bilan bo'laklab o'qiladi, butun fayl xotiraga olinmaydi). Zanjirda media faqat birinchi tvitda. Presetlar `images` va `video` (havolasiz, arzon).
 - Davom ettirish: `media_id`, `nextSegment`, `uploadFinalized`, `contentKey` `distributions.partial`da; qism xatosidan keyin qayta urinish yuklashni boshidan boshlamaydi; STATUS tugamasa `processing` (urinish sanalmaydi, 30 daqiqa muddat); server qayta ishga tushsa yuklash bosqichidagi qator qayta rejalanadi (tvit chiqqan/noma'lum bo'lsa — `needs_checking`). Migratsiya yo'q.
@@ -91,6 +97,12 @@
 - Yangi nullable ustun `posts.main_video` (additiv migratsiya `0020`); asosiy video qilingan ish o'chirilmaydi
 
 ### English
+
+**Android admin app: passwordless device-code sign-in (API + web)**
+- RFC 8628 device code: the app gets an 8-character code (`XXXX-XXXX`, 10 minutes) from `POST /api/auth/device/code`, an admin approves or denies it on `/admin/qurilma`, and the app receives a signed bearer token in the `set-auth-token` header of `/device/token` (no raw token in the response body).
+- Protection: mobile header required; approve/deny only for the `admin` role (cookie writes must come from `WEB_ORIGIN`); admin role re-checked at issuance; single-use codes; rate limits; approve/deny audited (code prefix only). "Qurilmani ulash" added to the admin menu.
+- Anti-phishing (RFC 8628 5.4): the page does not prefill the code from `?code=` (`verification_uri_complete` has no code); the request IP/device/age and a warning are shown before approving; approval only with a cookie session + `Origin = WEB_ORIGIN` (bearer and browser navigation are rejected); Telegram notice after approval; `device.token_issued` audit entry.
+- Additive migration `0028_device_codes` (`device_code` table, request IP/UA/time columns). Details: `docs/device-login.md`.
 
 **Distribution: X media - images, chunked video, link reply - phase 4 part A (shared + API + web + Claude)**
 - X: `options.media` `images` (2..4 images, not cropped, <= 5 MB each; one tweet with `media_ids`) and `video` (the post's main video: INIT -> APPEND (4 MiB parts) -> FINALIZE -> STATUS polling; bytes are read from R2 in `Range` parts, the whole file is never held in memory). In a thread the media goes on the first tweet only. Presets `images` and `video` (linkless, cheaper).

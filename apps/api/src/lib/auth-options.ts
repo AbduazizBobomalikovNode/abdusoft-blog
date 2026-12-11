@@ -32,6 +32,19 @@ export const AUTH_RATE_LIMITED_PATHS = [
 ] as const;
 
 /**
+ * Qurilma kodi bilan kirish (`lib/device-login.ts`) endpoint'lari uchun alohida qoidalar (kalit — `IP|path`):
+ * kod so'rash 5/daqiqa, token so'rash 20/daqiqa (ilova har 5 soniyada so'raydi), kodni tekshirish/tasdiqlash/rad etish 10/daqiqa.
+ * Eslatma: plagin'ning o'z `/device` qoidasi (10 daqiqada 5 ta) shu yerdagi qoida bilan almashtiriladi.
+ */
+export const DEVICE_RATE_LIMIT_RULES = {
+  "/device/code": { window: 60, max: 5 },
+  "/device/token": { window: 60, max: 20 },
+  "/device": { window: 60, max: 10 },
+  "/device/approve": { window: 60, max: 10 },
+  "/device/deny": { window: 60, max: 10 },
+} as const;
+
+/**
  * Better Auth'ning o'zining `rateLimit` mexanizmi (xotirada, bitta instansiya
  * uchun yetarli — mavjud limiter bilan bir xil cheklov). Standart qoida
  * (10 soniyada 3 ta) o'rniga 10 daqiqada 10 ta — qisqa muddatli portlashga
@@ -44,7 +57,10 @@ export function buildAuthRateLimit(): NonNullable<BetterAuthOptions["rateLimit"]
     // undefined — Better Auth'ning standarti (faqat production'da yoqiladi).
     enabled: config.AUTH_RATE_LIMIT_ENABLED,
     storage: "memory",
-    customRules: Object.fromEntries(AUTH_RATE_LIMITED_PATHS.map((path) => [path, { ...rule }])),
+    customRules: {
+      ...Object.fromEntries(AUTH_RATE_LIMITED_PATHS.map((path) => [path, { ...rule }])),
+      ...Object.fromEntries(Object.entries(DEVICE_RATE_LIMIT_RULES).map(([path, r]) => [path, { ...r }])),
+    },
   };
 }
 

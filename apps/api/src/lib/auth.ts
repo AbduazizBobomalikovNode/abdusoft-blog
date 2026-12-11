@@ -4,6 +4,7 @@ import { bearer } from "better-auth/plugins";
 import { config, isProduction } from "../config.js";
 import { db, fullSchema } from "../db/index.js";
 import { buildAuthAdvanced, buildAuthRateLimit } from "./auth-options.js";
+import { buildDeviceLoginPlugins } from "./device-login.js";
 import { PASSWORD_RESET_TTL_SECONDS, onPasswordResetCompleted, sendPasswordResetLink } from "./password-reset.js";
 import { getSettings } from "./settings.js";
 
@@ -69,7 +70,9 @@ export const auth = betterAuth({
   // Bearer: mobil admin ilova `Authorization: Bearer <imzolangan sessiya tokeni>` bilan kiradi. `requireSignature` —
   // faqat imzolangan (cookie qiymati bilan bir xil) token qabul qilinadi. Token javob header'ini faqat mobil so'rov
   // oladi (`lib/auth-handler.ts` `guardAuthToken`).
-  plugins: [...mcpPlugins, bearer({ requireSignature: true })],
+  // Qurilma kodi bilan kirish (`lib/device-login.ts`) `bearer()` dan OLDIN turadi: `/device/token` javobiga imzolangan
+  // `set-auth-token` ni o'zi qo'yadi (guardAuthToken uni baribir faqat mobil so'rovga qoldiradi).
+  plugins: [...mcpPlugins, ...buildDeviceLoginPlugins(), bearer({ requireSignature: true })],
 });
 
 export type Auth = typeof auth;
