@@ -1,6 +1,10 @@
 import { headers } from "next/headers";
+import Link from "next/link";
 import type { Metadata } from "next";
+import { TriangleAlert } from "lucide-react";
+import { EmptyState } from "@/components/admin/empty-state";
 import { BansTable } from "@/components/admin/bans-table";
+import { Button } from "@/components/ui/button";
 import { requireAdminPage } from "@/lib/admin-guard";
 import { getAdminBans } from "@/lib/api";
 
@@ -18,7 +22,19 @@ export default async function AdminBansPage() {
         <p className="mt-1 text-sm text-muted-foreground">Fikr bildirishdan bloklangan qurilmalar.</p>
       </div>
 
-      <BansTable initialBans={data?.items ?? []} />
+      {data ? (
+        <BansTable initialBans={data.items} />
+      ) : (
+        <EmptyState
+          icon={TriangleAlert}
+          message="Bloklarni yuklab bo'lmadi. Server bilan aloqa yo'q yoki xatolik yuz berdi."
+          action={
+            <Button asChild variant="outline" size="sm">
+              <Link href="/admin/bloklar">Qayta urinish</Link>
+            </Button>
+          }
+        />
+      )}
     </div>
   );
 }

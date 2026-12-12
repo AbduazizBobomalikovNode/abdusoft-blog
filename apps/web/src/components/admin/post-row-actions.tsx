@@ -32,6 +32,8 @@ export function PostRowActions({ post, isAdmin = true }: { post: AdminPostListIt
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [deleteOpen, setDeleteOpen] = useState(false);
+  // Chop etish/qoralamaga qaytarish ommaviy saytni o'zgartiradi — avval tasdiq so'raladi.
+  const [publishConfirm, setPublishConfirm] = useState<"publish" | "unpublish" | null>(null);
   const [channelSendOpen, setChannelSendOpen] = useState(false);
   // Admin: chop etilgan post — yuborish, aks holda tayyorlash; xodim: faqat o'z postlari (draft/changes_requested/in_review) uchun taklif.
   const channelMode = !isAdmin ? "suggest" : post.status === "published" ? "send" : "prepare";
@@ -131,12 +133,12 @@ export function PostRowActions({ post, isAdmin = true }: { post: AdminPostListIt
                 </DropdownMenuItem>
               ) : null}
               {post.status === "published" ? (
-                <DropdownMenuItem onSelect={() => run(() => adminApi.unpublishPost(post.id), "Qoralamaga qaytarildi")}>
+                <DropdownMenuItem onSelect={() => setPublishConfirm("unpublish")}>
                   <Undo2 />
                   Qoralamaga qaytarish
                 </DropdownMenuItem>
               ) : (
-                <DropdownMenuItem onSelect={() => run(() => adminApi.publishPost(post.id), "Chop etildi")}>
+                <DropdownMenuItem onSelect={() => setPublishConfirm("publish")}>
                   <Send />
                   Chop etish
                 </DropdownMenuItem>
@@ -168,6 +170,34 @@ export function PostRowActions({ post, isAdmin = true }: { post: AdminPostListIt
         </DropdownMenuContent>
         </DropdownMenu>
       </div>
+
+      <AlertDialog open={publishConfirm !== null} onOpenChange={(open) => (!open ? setPublishConfirm(null) : undefined)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{publishConfirm === "unpublish" ? "Postni qoralamaga qaytarish" : "Postni chop etish"}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {publishConfirm === "unpublish"
+                ? `"${post.title}" ommaviy saytdan olib tashlanadi va qoralamaga qaytadi.`
+                : `"${post.title}" ommaviy saytda hamma uchun ko'rinadi.`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Bekor qilish</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() =>
+                publishConfirm === "unpublish"
+                  ? run(() => adminApi.unpublishPost(post.id), "Qoralamaga qaytarildi")
+                  : run(() => adminApi.publishPost(post.id), "Chop etildi")
+              }
+              className={
+                publishConfirm === "unpublish" ? "bg-destructive text-destructive-foreground hover:bg-destructive/90" : undefined
+              }
+            >
+              {publishConfirm === "unpublish" ? "Qoralamaga qaytarish" : "Chop etish"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <AlertDialogContent>

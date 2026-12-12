@@ -1,6 +1,10 @@
 import { headers } from "next/headers";
+import Link from "next/link";
 import type { Metadata } from "next";
+import { TriangleAlert } from "lucide-react";
+import { EmptyState } from "@/components/admin/empty-state";
 import { TagsTable } from "@/components/admin/tags-table";
+import { Button } from "@/components/ui/button";
 import { requireAdminPage } from "@/lib/admin-guard";
 import { getAdminTags } from "@/lib/api";
 
@@ -18,7 +22,19 @@ export default async function AdminTagsPage() {
         <p className="mt-1 text-sm text-muted-foreground">Postlarni mavzu bo&apos;yicha guruhlash uchun teglar.</p>
       </div>
 
-      <TagsTable initialTags={tags} />
+      {tags ? (
+        <TagsTable initialTags={tags} />
+      ) : (
+        <EmptyState
+          icon={TriangleAlert}
+          message="Teglarni yuklab bo'lmadi. Server bilan aloqa yo'q yoki xatolik yuz berdi."
+          action={
+            <Button asChild variant="outline" size="sm">
+              <Link href="/admin/teglar">Qayta urinish</Link>
+            </Button>
+          }
+        />
+      )}
     </div>
   );
 }

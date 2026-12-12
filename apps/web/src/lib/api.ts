@@ -277,14 +277,14 @@ export async function getAdminMedia(
   return parseJson(res, MediaListResponseSchema);
 }
 
-export async function getAdminTags(cookieHeader: string | null): Promise<TagWithCount[]> {
+/** Xatoda `null` (bo'sh ro'yxatdan farqlash uchun); haqiqatan bo'sh bo'lsa `[]`. */
+export async function getAdminTags(cookieHeader: string | null): Promise<TagWithCount[] | null> {
   const res = await apiFetch("/admin/tags", {
     cache: "no-store",
     headers: authHeaders(cookieHeader),
   });
 
-  const data = await parseJson(res, z.array(TagWithCountSchema));
-  return data ?? [];
+  return parseJson(res, z.array(TagWithCountSchema));
 }
 
 export async function getAdminSiteSettings(

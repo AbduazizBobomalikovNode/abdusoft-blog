@@ -38,8 +38,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { VideoStatusLine } from "@/components/admin/settings/video-status-line";
+import { TriangleAlert } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AdminApiError, adminApi } from "@/lib/admin-client";
+import { hasSettingsFailure, type SettingsLoadFailures } from "@/lib/load-result";
 import { cn } from "@/lib/utils";
 
 const SOCIAL_FIELDS: { key: keyof SocialLinks; label: string; placeholder: string }[] = [
@@ -242,17 +244,51 @@ function DefaultPostSettingsCard({ initial }: { initial: SiteSettingsAdmin["defa
   );
 }
 
+/** Yuklanmagan bo'lim: ichidagi barcha maydon va "Saqlash" tugmalari o'chiriladi. */
+function SaveGuard({ disabled, className, children }: { disabled: boolean; className?: string; children: React.ReactNode }) {
+  return (
+    <fieldset disabled={disabled} className={cn("m-0 min-w-0 border-0 p-0", disabled && "opacity-60", className)}>
+      {children}
+    </fieldset>
+  );
+}
+
+function LoadFailureBanner({ failures }: { failures: SettingsLoadFailures }) {
+  const parts: string[] = [];
+  if (failures.integrations) parts.push("Umumiy va integratsiya (Telegram, Telegraph, Turnstile, R2, Umami, GitHub)");
+  if (failures.site) parts.push("Haqida, Ijtimoiy va standart post");
+  if (failures.distribution) parts.push("Tarqatish");
+  return (
+    <div role="alert" className="mb-4 flex flex-col items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm">
+      <p className="flex items-start gap-2 font-medium text-destructive">
+        <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        Ba&apos;zi sozlamalarni yuklab bo&apos;lmadi.
+      </p>
+      <p className="text-muted-foreground">
+        Ko&apos;rinayotgan qiymatlar haqiqiy emas, shuning uchun quyidagi bo&apos;limlarda saqlash o&apos;chirilgan: {parts.join("; ")}.
+        Sahifani yangilang.
+      </p>
+      <Button type="button" variant="outline" size="sm" onClick={() => window.location.reload()}>
+        Qayta urinish
+      </Button>
+    </div>
+  );
+}
+
 export function SiteSettingsForm({
   initial,
   initialIntegrations,
   initialTelegramStatus,
   distribution = null,
+  loadFailures = { site: false, integrations: false, distribution: false },
 }: {
   initial: SiteSettingsAdmin;
   initialIntegrations: SettingsAdmin;
   initialTelegramStatus: TelegramStatus;
   /** `DISTRIBUTION_ENABLED` yoqilgandagina beriladi; `null` — "Tarqatish" yorlig'i umuman ko'rinmaydi. */
   distribution?: DistributionSettingsResponse | null;
+  /** Qaysi qism serverdan yuklanmadi (fallback ishlatilgan) — o'sha bo'limlarda saqlash o'chiriladi. */
+  loadFailures?: SettingsLoadFailures;
 }) {
   const [integrations, setIntegrations] = useState<SettingsAdmin>(initialIntegrations);
   const [telegramStatus, setTelegramStatus] = useState<TelegramStatus>(initialTelegramStatus);
@@ -293,6 +329,7 @@ export function SiteSettingsForm({
                 ? GithubSettingsPatch
                 : GeneralSettingsPatch,
   ): Promise<void> {
+    if (loadFailures.integrations) throw new AdminApiError(0, "Sozlamalar yuklanmagan — saqlab bo'lmaydi. Sahifani yangilang.");
     const fresh = await adminApi.updateSettings({ [section]: patch });
     setIntegrations(fresh);
   }
@@ -382,56 +419,77 @@ export function SiteSettingsForm({
       </div>
 
       <div className="min-w-0 flex-1">
+        {hasSettingsFailure(loadFailures) ? <LoadFailureBanner failures={loadFailures} /> : null}
         <TabsContent value="umumiy" className="flex flex-col gap-4">
-          <GeneralSection admin={integrations.general} onSave={(patch) => saveSection("general", patch)} />
-          <DefaultPostSettingsCard initial={initial.defaultPostSettings} />
+          <SaveGuard disabled={loadFailures.integrations}>
+            <GeneralSection admin={integrations.general} onSave={(patch) => saveSection("general", patch)} />
+          </SaveGuard>
+          <SaveGuard disabled={loadFailures.site}>
+            <DefaultPostSettingsCard initial={initial.defaultPostSettings} />
+          </SaveGuard>
           <VideoStatusLine />
         </TabsContent>
 
         <TabsContent value="haqida">
-          <AboutTab initial={initial.about} />
+          {loadFailures.site ? (
+            <p className="text-sm text-muted-foreground">&quot;Haqida&quot; matni yuklanmadi, shuning uchun tahrirlash o&apos;chirilgan.</p>
+          ) : (
+            <AboutTab initial={initial.about} />
+          )}
         </TabsContent>
 
         <TabsContent value="ijtimoiy">
-          <SocialTab initial={initial.social} />
+          <SaveGuard disabled={loadFailures.site}>
+            <SocialTab initial={initial.social} />
+          </SaveGuard>
         </TabsContent>
 
         <TabsContent value="telegram">
-          <TelegramSection
-            admin={integrations.telegram}
-            telegramStatus={telegramStatus}
-            onSave={(patch) => saveSection("telegram", patch)}
-            onTest={() => testSection("telegram")}
-            onRefreshStatus={() => void refreshTelegramStatus()}
-          />
+          <SaveGuard disabled={loadFailures.integrations}>
+            <TelegramSection
+              admin={integrations.telegram}
+              telegramStatus={telegramStatus}
+              onSave={(patch) => saveSection("telegram", patch)}
+              onTest={() => testSection("telegram")}
+              onRefreshStatus={() => void refreshTelegramStatus()}
+            />
+          </SaveGuard>
         </TabsContent>
 
         <TabsContent value="telegraph">
-          <TelegraphSection
-            admin={integrations.telegraph}
-            onSave={(patch) => saveSection("telegraph", patch)}
-            onTest={() => testSection("telegraph")}
-          />
+          <SaveGuard disabled={loadFailures.integrations}>
+            <TelegraphSection
+              admin={integrations.telegraph}
+              onSave={(patch) => saveSection("telegraph", patch)}
+              onTest={() => testSection("telegraph")}
+            />
+          </SaveGuard>
         </TabsContent>
 
         <TabsContent value="turnstile">
-          <TurnstileSection
-            admin={integrations.turnstile}
-            onSave={(patch) => saveSection("turnstile", patch)}
-            onTest={() => testSection("turnstile")}
-          />
+          <SaveGuard disabled={loadFailures.integrations}>
+            <TurnstileSection
+              admin={integrations.turnstile}
+              onSave={(patch) => saveSection("turnstile", patch)}
+              onTest={() => testSection("turnstile")}
+            />
+          </SaveGuard>
         </TabsContent>
 
         <TabsContent value="r2">
-          <R2Section admin={integrations.r2} onSave={(patch) => saveSection("r2", patch)} onTest={() => testSection("r2")} />
+          <SaveGuard disabled={loadFailures.integrations}>
+            <R2Section admin={integrations.r2} onSave={(patch) => saveSection("r2", patch)} onTest={() => testSection("r2")} />
+          </SaveGuard>
         </TabsContent>
 
         <TabsContent value="umami">
-          <UmamiSection
-            admin={integrations.umami}
-            onSave={(patch) => saveSection("umami", patch)}
-            onTest={() => testSection("umami")}
-          />
+          <SaveGuard disabled={loadFailures.integrations}>
+            <UmamiSection
+              admin={integrations.umami}
+              onSave={(patch) => saveSection("umami", patch)}
+              onTest={() => testSection("umami")}
+            />
+          </SaveGuard>
         </TabsContent>
 
         {distribution ? (
@@ -441,11 +499,13 @@ export function SiteSettingsForm({
         ) : null}
 
         <TabsContent value="github">
-          <GithubSection
-            admin={integrations.github}
-            onSave={(patch) => saveSection("github", patch)}
-            onTest={() => testSection("github")}
-          />
+          <SaveGuard disabled={loadFailures.integrations}>
+            <GithubSection
+              admin={integrations.github}
+              onSave={(patch) => saveSection("github", patch)}
+              onTest={() => testSection("github")}
+            />
+          </SaveGuard>
         </TabsContent>
       </div>
     </Tabs>

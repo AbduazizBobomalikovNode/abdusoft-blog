@@ -28,15 +28,21 @@ function shortHash(hash: string | null): string {
 
 function BanRow({ ban, onRemoved }: { ban: BannedDevice; onRemoved: (id: string) => void }) {
   const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
 
   async function handleUnban() {
+    if (busy) return;
+    setBusy(true);
     try {
       await adminApi.unban(ban.id);
-      toast.success("Blok bekor qilindi");
+      toast.success("Blok olib tashlandi");
       setOpen(false);
       onRemoved(ban.id);
     } catch (error) {
-      toast.error(error instanceof AdminApiError ? error.message : "Bekor qilib bo'lmadi");
+      toast.error(error instanceof AdminApiError ? error.message : "Blokni olib tashlab bo'lmadi");
+      setOpen(false);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -47,20 +53,28 @@ function BanRow({ ban, onRemoved }: { ban: BannedDevice; onRemoved: (id: string)
       <TableCell className="text-sm text-muted-foreground">{ban.reason ?? "—"}</TableCell>
       <TableCell className="text-xs whitespace-nowrap text-muted-foreground">{formatDateTime(ban.createdAt)}</TableCell>
       <TableCell>
-        <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
-          Bekor qilish
+        <Button variant="outline" size="sm" className="max-md:min-h-10" onClick={() => setOpen(true)}>
+          Blokdan chiqarish
         </Button>
       </TableCell>
 
-      <AlertDialog open={open} onOpenChange={setOpen}>
+      <AlertDialog open={open} onOpenChange={(next) => (busy ? undefined : setOpen(next))}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Blokni bekor qilish</AlertDialogTitle>
+            <AlertDialogTitle>Blokdan chiqarish</AlertDialogTitle>
             <AlertDialogDescription>Bu qurilma qaytadan fikr bildira oladi.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Bekor qilish</AlertDialogCancel>
-            <AlertDialogAction onClick={handleUnban}>Tasdiqlash</AlertDialogAction>
+            <AlertDialogCancel disabled={busy}>Bekor qilish</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={busy}
+              onClick={(event) => {
+                event.preventDefault();
+                void handleUnban();
+              }}
+            >
+              {busy ? "Olib tashlanmoqda…" : "Blokni olib tashlash"}
+            </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
