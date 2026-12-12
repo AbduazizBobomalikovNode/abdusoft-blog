@@ -1,13 +1,15 @@
 import Link from "next/link";
 import { headers } from "next/headers";
 import type { Metadata } from "next";
-import { FileText, MessageCircle, ThumbsDown, ThumbsUp, Eye as EyeIcon } from "lucide-react";
+import { FileText, MessageCircle, TriangleAlert, ThumbsDown, ThumbsUp, Eye as EyeIcon } from "lucide-react";
 import { EmptyState } from "@/components/admin/empty-state";
+import { PaginationNav } from "@/components/pagination-nav";
 import { NewPostButton } from "@/components/admin/new-post-button";
 import { PostRowActions } from "@/components/admin/post-row-actions";
 import { PostChannelChoiceHint, PostChannelPlanHint, PostStatusBadge } from "@/components/admin/post-status-badge";
 import { PostStatusTabs } from "@/components/admin/post-status-tabs";
 import { TrashList } from "@/components/admin/trash-list";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   Table,
@@ -49,15 +51,38 @@ export default async function AdminPostsPage({
 
   const headersList = await headers();
   const cookie = headersList.get("cookie");
-  const [data, me] = await Promise.all([
+  // Savat so'rovi ham parallel ketadi: xodimga API 403 qaytaradi (ApiError) — u natijasi ishlatilmaydi.
+  const trashPage = wantsTrash ? page : 1;
+  const [data, me, trashResult] = await Promise.all([
     getAdminPosts({ status, q, page, limit: 20 }, cookie),
     getMe(cookie),
+    getAdminTrash({ page: trashPage, limit: wantsTrash ? 20 : 1 }, cookie).catch(() => null),
   ]);
   const isAdmin = me?.role === "admin";
   // Savat faqat admin uchun (API ham xodimga 403 beradi); xodim `?status=trash` yozsa — oddiy ro'yxat.
   const showTrash = isAdmin && wantsTrash;
-  const trash = isAdmin ? await getAdminTrash({ page: showTrash ? page : 1, limit: showTrash ? 20 : 1 }, cookie) : null;
+  const trash = isAdmin ? trashResult : null;
   const posts = data?.items ?? [];
+  const retryHref = (() => {
+    const search = new URLSearchParams();
+    if (showTrash) search.set("status", "trash");
+    else if (status !== "all") search.set("status", status);
+    if (q && !showTrash) search.set("q", q);
+    if (page > 1) search.set("page", String(page));
+    const qs = search.toString();
+    return qs ? `/admin/postlar?${qs}` : "/admin/postlar";
+  })();
+  const loadError = (
+    <EmptyState
+      icon={TriangleAlert}
+      message="Postlarni yuklab bo'lmadi. Server bilan aloqa yo'q yoki xatolik yuz berdi."
+      action={
+        <Button asChild variant="outline" size="sm">
+          <Link href={retryHref}>Qayta urinish</Link>
+        </Button>
+      }
+    />
+  );
   const totals = data?.totals ?? {
     all: 0,
     draft: 0,
@@ -105,18 +130,10 @@ export default async function AdminPostsPage({
           <p className="text-sm text-muted-foreground">
             O&apos;chirilgan postlar shu yerda saqlanadi — tiklash mumkin. &quot;Butunlay o&apos;chirish&quot; dan keyin qaytarib bo&apos;lmaydi.
           </p>
-          <TrashList items={trash?.items ?? []} isAdmin={isAdmin} />
-          {trash?.hasMore ? (
-            <div className="flex justify-center">
-              <Link
-                href={`/admin/postlar?status=trash&page=${page + 1}`}
-                className="rounded-full border border-border px-4 py-1.5 text-sm text-muted-foreground hover:border-foreground/30 hover:text-foreground"
-              >
-                Yana yuklash
-              </Link>
-            </div>
-          ) : null}
+          {trash ? <TrashList items={trash.items} isAdmin={isAdmin} /> : loadError}
         </>
+      ) : data === null ? (
+        loadError
       ) : posts.length === 0 ? (
         <EmptyState
           icon={FileText}
@@ -263,21 +280,24 @@ export default async function AdminPostsPage({
         </>
       )}
 
-      {!showTrash && data && data.hasMore ? (
-        <div className="flex justify-center">
-          <Link
-            href={(() => {
-              const search = new URLSearchParams();
-              if (status !== "all") search.set("status", status);
-              if (q) search.set("q", q);
-              search.set("page", String(page + 1));
-              return `/admin/postlar?${search.toString()}`;
-            })()}
-            className="rounded-full border border-border px-4 py-1.5 text-sm text-muted-foreground hover:border-foreground/30 hover:text-foreground"
-          >
-            Yana yuklash
-          </Link>
-        </div>
+      {showTrash ? (
+        trash ? (
+          <PaginationNav
+            basePath="/admin/postlar"
+            baseQuery={{ status: "trash" }}
+            page={page}
+            hasMore={trash.hasMore}
+            showPrevious
+          />
+        ) : null
+      ) : data ? (
+        <PaginationNav
+          basePath="/admin/postlar"
+          baseQuery={{ status: status !== "all" ? status : undefined, q }}
+          page={page}
+          hasMore={data.hasMore}
+          showPrevious
+        />
       ) : null}
     </div>
   );

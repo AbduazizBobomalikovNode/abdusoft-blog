@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { DEFAULT_POST_SETTINGS, DEFAULT_SOCIAL_LINKS, DEFAULT_TELEGRAM_SETTINGS, type AdminField, type SettingsAdmin } from "@blog/shared";
 import { SiteSettingsForm } from "@/components/admin/site-settings-form";
 import { requireAdminPage } from "@/lib/admin-guard";
+import { settingsLoadFailures } from "@/lib/load-result";
 import { getAdminDistributionSettings, getAdminSettings, getAdminSiteSettings, getAdminTelegramStatus } from "@/lib/api";
 
 export const metadata: Metadata = { title: "Sozlamalar" };
@@ -66,6 +67,14 @@ export default async function AdminSettingsPage() {
     me.distributionEnabled ? getAdminDistributionSettings(cookie) : Promise.resolve(null),
   ]);
 
+  // Yuklanmagan qism bo'sh/standart qiymat bilan to'ldiriladi — shu qismlarda saqlash o'chiriladi (haqiqiy sozlama ustiga yozilmasin).
+  const loadFailures = settingsLoadFailures({
+    site: settings,
+    integrations,
+    distribution,
+    distributionEnabled: me.distributionEnabled === true,
+  });
+
   const initial = settings ?? {
     about: { json: { type: "doc", content: [] }, html: "" },
     social: DEFAULT_SOCIAL_LINKS,
@@ -88,6 +97,7 @@ export default async function AdminSettingsPage() {
         initialIntegrations={integrations ?? EMPTY_INTEGRATIONS}
         initialTelegramStatus={telegramStatus ?? { configured: false }}
         distribution={distribution}
+        loadFailures={loadFailures}
       />
     </div>
   );

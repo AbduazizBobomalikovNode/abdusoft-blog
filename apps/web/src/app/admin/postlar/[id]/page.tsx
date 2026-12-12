@@ -23,5 +23,5 @@ export default async function PostEditorPage({
     redirect("/login");
   }
 
-  return <PostEditor post={post} allTags={allTags} me={me} />;
+  return <PostEditor post={post} allTags={allTags ?? []} me={me} />;
 }

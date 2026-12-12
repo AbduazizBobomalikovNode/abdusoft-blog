@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Plus, Tag as TagIcon, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import type { TagWithCount } from "@blog/shared";
@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { AdminApiError, adminApi } from "@/lib/admin-client";
+import { validateTagName, validateTagSlug } from "@/lib/tag-edit";
 
 function TagRow({
   tag,
@@ -29,23 +30,100 @@ function TagRow({
   onUpdated: (tag: TagWithCount) => void;
   onDeleted: (id: string) => void;
 }) {
+  // `tag` — oxirgi muvaffaqiyatli saqlangan holat; xatoda maydonlar shunga qaytariladi.
   const [name, setName] = useState(tag.name);
   const [slug, setSlug] = useState(tag.slug);
   const [description, setDescription] = useState(tag.description ?? "");
   const [color, setColor] = useState(tag.color ?? "");
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [confirmForce, setConfirmForce] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [pendingSlug, setPendingSlug] = useState<string | null>(null);
+  const [slugBusy, setSlugBusy] = useState(false);
+  const colorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  async function save(patch: Partial<{ name: string; slug: string; description: string | null; color: string | null }>) {
+  useEffect(
+    () => () => {
+      if (colorTimer.current) clearTimeout(colorTimer.current);
+    },
+    [],
+  );
+
+  /** PATCH; muvaffaqiyatda maydonlarni server qiymatiga tenglaydi, xatoda oxirgi saqlangan qiymatga qaytaradi. */
+  async function save(patch: Partial<{ name: string; slug: string; description: string | null; color: string | null }>): Promise<boolean> {
     try {
       const updated = await adminApi.updateTag(tag.id, patch);
+      // Faqat saqlangan maydon server qiymatiga tenglanadi — boshqa maydonda yozilayotgan matn buzilmasin.
+      if (patch.name !== undefined) setName(updated.name);
+      if (patch.slug !== undefined) setSlug(updated.slug);
+      if (patch.description !== undefined) setDescription(updated.description ?? "");
+      if (patch.color !== undefined) setColor(updated.color ?? "");
       onUpdated(updated);
+      toast.success("Saqlandi");
+      return true;
     } catch (error) {
       toast.error(error instanceof AdminApiError ? error.message : "Saqlab bo'lmadi");
+      if (patch.name !== undefined) setName(tag.name);
+      if (patch.slug !== undefined) setSlug(tag.slug);
+      if (patch.description !== undefined) setDescription(tag.description ?? "");
+      if (patch.color !== undefined) setColor(tag.color ?? "");
+      return false;
     }
   }
 
+  function commitName() {
+    if (name === tag.name) return;
+    const result = validateTagName(name);
+    if (!result.ok) {
+      toast.error(result.message);
+      setName(tag.name);
+      return;
+    }
+    void save({ name: result.value });
+  }
+
+  function commitSlug() {
+    if (slug === tag.slug) return;
+    const result = validateTagSlug(slug);
+    if (!result.ok) {
+      toast.error(result.message);
+      setSlug(tag.slug);
+      return;
+    }
+    if (result.value === tag.slug) {
+      setSlug(tag.slug);
+      return;
+    }
+    // Ommaviy URL o'zgaradi — avval tasdiq so'raladi.
+    setSlug(result.value);
+    setPendingSlug(result.value);
+  }
+
+  async function confirmSlug() {
+    if (pendingSlug === null || slugBusy) return;
+    setSlugBusy(true);
+    await save({ slug: pendingSlug });
+    setSlugBusy(false);
+    setPendingSlug(null);
+  }
+
+  function commitDescription() {
+    if (description === (tag.description ?? "")) return;
+    void save({ description: description.trim() || null });
+  }
+
+  function commitColor(value: string) {
+    if (colorTimer.current) {
+      clearTimeout(colorTimer.current);
+      colorTimer.current = null;
+    }
+    if (value === (tag.color ?? "")) return;
+    void save({ color: value });
+  }
+
   async function handleDelete(force: boolean) {
+    if (deleting) return;
+    setDeleting(true);
     try {
       await adminApi.deleteTag(tag.id, force);
       onDeleted(tag.id);
@@ -54,12 +132,19 @@ function TagRow({
       setConfirmForce(false);
     } catch (error) {
       if (error instanceof AdminApiError && error.status === 409 && !force) {
+        // Dialog ochiq qoladi va ikkinchi (majburiy) tasdiq ko'rsatiladi.
         setConfirmForce(true);
         return;
       }
       toast.error(error instanceof AdminApiError ? error.message : "O'chirib bo'lmadi");
+    } finally {
+      setDeleting(false);
     }
   }
+
+  const blurOnEnter = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter") event.currentTarget.blur();
+  };
 
   return (
     <TableRow>
@@ -67,25 +152,31 @@ function TagRow({
         <Input
           value={name}
           onChange={(event) => setName(event.target.value)}
-          onBlur={() => name !== tag.name && void save({ name })}
-          className="h-8"
+          onBlur={commitName}
+          onKeyDown={blurOnEnter}
+          aria-label={`Teg nomi: ${tag.name}`}
+          className="h-8 max-md:h-10"
         />
       </TableCell>
       <TableCell>
         <Input
           value={slug}
           onChange={(event) => setSlug(event.target.value)}
-          onBlur={() => slug !== tag.slug && void save({ slug })}
-          className="h-8 font-mono text-xs"
+          onBlur={commitSlug}
+          onKeyDown={blurOnEnter}
+          aria-label={`Teg slug: ${tag.name}`}
+          className="h-8 font-mono text-xs max-md:h-10"
         />
       </TableCell>
       <TableCell>
         <Input
           value={description}
           onChange={(event) => setDescription(event.target.value)}
-          onBlur={() => description !== (tag.description ?? "") && void save({ description: description || null })}
+          onBlur={commitDescription}
+          onKeyDown={blurOnEnter}
           placeholder="—"
-          className="h-8"
+          aria-label={`Teg tavsifi: ${tag.name}`}
+          className="h-8 max-md:h-10"
         />
       </TableCell>
       <TableCell>
@@ -94,11 +185,14 @@ function TagRow({
             type="color"
             value={color || "#888888"}
             onChange={(event) => {
-              setColor(event.target.value);
-              void save({ color: event.target.value });
+              const value = event.target.value;
+              setColor(value);
+              if (colorTimer.current) clearTimeout(colorTimer.current);
+              colorTimer.current = setTimeout(() => commitColor(value), 400);
             }}
-            className="size-6 rounded border border-border"
-            aria-label="Teg rangi"
+            onBlur={(event) => commitColor(event.target.value)}
+            className="size-8 cursor-pointer rounded border border-border max-md:size-10"
+            aria-label={`Teg rangi: ${tag.name}`}
           />
         </div>
       </TableCell>
@@ -107,15 +201,54 @@ function TagRow({
         <Button
           variant="ghost"
           size="icon-sm"
-          className="text-destructive"
+          className="text-destructive max-md:size-10"
           onClick={() => setDeleteOpen(true)}
-          aria-label="O'chirish"
+          aria-label={`O'chirish: ${tag.name}`}
         >
           <Trash2 className="size-4" />
         </Button>
       </TableCell>
 
-      <AlertDialog open={deleteOpen} onOpenChange={(open) => { setDeleteOpen(open); if (!open) setConfirmForce(false); }}>
+      <AlertDialog
+        open={pendingSlug !== null}
+        onOpenChange={(open) => {
+          if (open || slugBusy) return;
+          setPendingSlug(null);
+          setSlug(tag.slug);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Slug o&apos;zgartirilsinmi?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Teg sahifasining ommaviy manzili /teglar/{tag.slug} dan /teglar/{pendingSlug} ga o&apos;zgaradi. Eski havolalar
+              ishlamay qoladi.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={slugBusy}>Bekor qilish</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={slugBusy}
+              onClick={(event) => {
+                event.preventDefault();
+                void confirmSlug();
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {slugBusy ? "Saqlanmoqda…" : "Slug'ni o'zgartirish"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={deleteOpen}
+        onOpenChange={(open) => {
+          if (deleting) return;
+          setDeleteOpen(open);
+          if (!open) setConfirmForce(false);
+        }}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Tegni o&apos;chirish</AlertDialogTitle>
@@ -126,12 +259,17 @@ function TagRow({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Bekor qilish</AlertDialogCancel>
+            <AlertDialogCancel disabled={deleting}>Bekor qilish</AlertDialogCancel>
             <AlertDialogAction
-              onClick={() => void handleDelete(confirmForce)}
+              disabled={deleting}
+              onClick={(event) => {
+                // Radix Action dialogni o'zi yopadi — majburiy (force) tasdiq ko'rinishi uchun yopilishni to'xtatamiz.
+                event.preventDefault();
+                void handleDelete(confirmForce);
+              }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              O&apos;chirish
+              {confirmForce ? "Baribir o'chirish" : "O'chirish"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
