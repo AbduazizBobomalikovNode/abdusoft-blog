@@ -17,18 +17,29 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+const SITE_DESCRIPTION =
+  "Abduaziz Bobomalikovning o'zbekcha texnologik blogi: Telegram botlar, CRM tizimlar, AI agentlar, IoT va veb-ilovalar qanday qurilgani — kod, arxitektura va raqamlar bilan.";
+
 export const metadata: Metadata = {
   metadataBase: new URL(site.url),
-  title: { default: site.name, template: `%s | ${site.name}` },
-  description: "Texnologiya, AI va dasturlash haqida shaxsiy blog.",
+  title: {
+    default: `${site.name} — IT, AI va dasturlash bo'yicha o'zbekcha blog`,
+    template: `%s | ${site.name}`,
+  },
+  description: SITE_DESCRIPTION,
+  applicationName: site.name,
+  authors: [{ name: "Abduaziz Bobomalikov", url: `${site.url}/haqida` }],
+  creator: "Abduaziz Bobomalikov",
   alternates: {
     types: { "application/rss+xml": `${site.url}/rss.xml` },
   },
+  robots: { index: true, follow: true },
   openGraph: {
     type: "website",
+    locale: "uz_UZ",
     siteName: site.name,
     title: site.name,
-    description: "Texnologiya, AI va dasturlash haqida shaxsiy blog.",
+    description: SITE_DESCRIPTION,
   },
   twitter: {
     card: "summary_large_image",
