@@ -1,5 +1,7 @@
 # abdusoft blog
 
+📖 **Batafsil maqola (o'zbekcha):** [Bu blogni o‘zim qurdim: Next.js, Hono, MCP va Android ilova](https://blog.abdusoft.uz/abdusoft-blog-shaxsiy-platforma)
+
 🇺🇿 Shaxsiy texnologik blog platformasi — IT, sun'iy intellekt, AGI, LLM, agentlar va robototexnika mavzularida. Next.js + Hono + Postgres asosida, Telegram integratsiyasi bilan.
 
 🇬🇧 Personal tech blog platform — for posts on IT, AI, AGI, LLMs, agents and robotics. Built on Next.js + Hono + Postgres, with deep Telegram integration.
