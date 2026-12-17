@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { PaginationNav } from "@/components/pagination-nav";
 import { PostList } from "@/components/post-list";
 import { getPosts, getTags } from "@/lib/api";
+import { site } from "@/lib/site";
 
 export const revalidate = 60;
 export const dynamicParams = true;
@@ -14,16 +15,29 @@ async function findTag(slug: string) {
 
 export async function generateMetadata({
   params,
+  searchParams,
 }: {
   params: Promise<{ slug: string }>;
+  searchParams: Promise<{ page?: string }>;
 }): Promise<Metadata> {
   const { slug } = await params;
+  const { page } = await searchParams;
   const tag = await findTag(slug);
   if (!tag) return {};
 
+  const title = `${tag.name} — o'zbekcha maqolalar`;
+  const description =
+    tag.description ??
+    `${tag.name} mavzusidagi ${tag.postsCount} ta maqola: real loyihalar, arxitektura va kod misollari o'zbek tilida.`;
+  // Posti yo'q teg sahifasi — "yupqa" kontent; 2+ sahifalar dublikat bo'lmasligi uchun indekslanmaydi.
+  const indexable = tag.postsCount > 0 && !(Number(page) > 1);
+
   return {
-    title: tag.name,
-    description: tag.description ?? `${tag.name} mavzusidagi postlar.`,
+    title,
+    description,
+    alternates: { canonical: `/teglar/${tag.slug}` },
+    openGraph: { title, description, url: `/teglar/${tag.slug}`, siteName: site.name },
+    robots: indexable ? { index: true, follow: true } : { index: false, follow: true },
   };
 }
 
