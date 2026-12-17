@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { JsonLd } from "@/components/json-ld";
 import { PaginationNav } from "@/components/pagination-nav";
 import { PostList } from "@/components/post-list";
@@ -11,11 +12,42 @@ export const revalidate = 60;
 
 const HOME_DESCRIPTION = "IT, sun'iy intellekt va dasturlash haqida yozuvlar.";
 
-export default async function HomePage({
+const HOME_SEO_DESCRIPTION =
+  "O'zbek tilidagi texnologik blog: Telegram botlar, CRM va boshqaruv tizimlari, AI agentlar, IoT va veb-ilovalar qanday qurilgani — arxitektura, qarorlar va xatolar bilan.";
+
+type HomeSearchParams = Promise<{ tag?: string; page?: string }>;
+
+/**
+ * Bosh sahifa SEO: asosiy ko'rinish indekslanadi va o'ziga canonical.
+ * `?tag=` va `?page=` variantlari dublikat bo'lmasligi uchun `noindex, follow`
+ * (teg bo'yicha indekslanadigan sahifa — `/teglar/<slug>`).
+ */
+export async function generateMetadata({
   searchParams,
 }: {
-  searchParams: Promise<{ tag?: string; page?: string }>;
-}) {
+  searchParams: HomeSearchParams;
+}): Promise<Metadata> {
+  const { tag, page } = await searchParams;
+  const isFiltered = Boolean(tag) || Number(page) > 1;
+
+  return {
+    title: { absolute: `${site.name} — IT, AI va dasturlash bo'yicha o'zbekcha blog` },
+    description: HOME_SEO_DESCRIPTION,
+    alternates: {
+      canonical: "/",
+      types: { "application/rss+xml": `${site.url}/rss.xml` },
+    },
+    openGraph: {
+      type: "website",
+      url: site.url,
+      title: `${site.name} — IT, AI va dasturlash bo'yicha o'zbekcha blog`,
+      description: HOME_SEO_DESCRIPTION,
+    },
+    robots: isFiltered ? { index: false, follow: true } : { index: true, follow: true },
+  };
+}
+
+export default async function HomePage({ searchParams }: { searchParams: HomeSearchParams }) {
   const { tag, page: pageParam } = await searchParams;
   const page = Number(pageParam) > 0 ? Number(pageParam) : 1;
 

@@ -6,10 +6,16 @@ export const revalidate = 60;
 
 export const metadata: Metadata = {
   title: "Teglar",
+  description:
+    "Blogdagi barcha mavzular: Telegram botlar, AI agentlar, CRM, IoT, veb va boshqalar — mavzu bo'yicha o'zbekcha maqolalarni toping.",
+  alternates: { canonical: "/teglar" },
 };
 
 export default async function TagsPage() {
-  const tags = await getTags();
+  // Faqat posti bor teglar — bo'sh teg sahifalariga havola berilmaydi.
+  const tags = (await getTags())
+    .filter((tag) => tag.postsCount > 0)
+    .sort((a, b) => b.postsCount - a.postsCount || a.name.localeCompare(b.name));
 
   return (
     <div className="flex flex-col gap-6">
