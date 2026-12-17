@@ -1,8 +1,24 @@
+import type { Metadata } from "next";
 import { ArticleBody } from "@/components/article-body";
 import { getSite } from "@/lib/api";
 import { site } from "@/lib/site";
 
 export const revalidate = 300;
+
+export const metadata: Metadata = {
+  title: "Haqida — Abduaziz Bobomalikov",
+  description:
+    "Abduaziz Bobomalikov — Telegram botlar, CRM tizimlar, AI agentlar, IoT va veb-ilovalar ishlab chiquvchi. abdusoft blogi muallifi; bog'lanish ma'lumotlari.",
+  alternates: { canonical: "/haqida" },
+  openGraph: {
+    type: "profile",
+    url: "/haqida",
+    siteName: site.name,
+    title: "Haqida — Abduaziz Bobomalikov",
+    description:
+      "Telegram botlar, CRM tizimlar, AI agentlar, IoT va veb-ilovalar ishlab chiquvchi. abdusoft blogi muallifi.",
+  },
+};
 
 export default async function AboutPage() {
   const data = await getSite();
