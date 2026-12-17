@@ -28,11 +28,14 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     priority: 0.7,
   }));
 
-  const tagEntries: MetadataRoute.Sitemap = tags.map((tag) => ({
-    url: `${site.url}/teglar/${tag.slug}`,
-    changeFrequency: "weekly",
-    priority: 0.4,
-  }));
+  // Posti yo'q teglar sitemap'ga kirmaydi: ular bo'sh sahifa va `noindex`.
+  const tagEntries: MetadataRoute.Sitemap = tags
+    .filter((tag) => tag.postsCount > 0)
+    .map((tag) => ({
+      url: `${site.url}/teglar/${tag.slug}`,
+      changeFrequency: "weekly",
+      priority: 0.4,
+    }));
 
   return [...staticEntries, ...postEntries, ...tagEntries];
 }
